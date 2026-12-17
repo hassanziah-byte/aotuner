@@ -2,7 +2,7 @@
 import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, PointerProperty, StringProperty)
-from . import core, gem
+from . import core, gem, help as helptext
 
 CATS = (("METAL", "Metals", "Gold, silver, copper, any metallic material", "SHADING_RENDERED", 0),
         ("GEM", "Gems & Glass", "Crystals, diamonds, glass, anything transmissive", "SHADING_SOLID", 1),
@@ -206,13 +206,13 @@ def make_category(key, strength, distance, contrast, local):
         push_category(context.scene, key)
     ann = {
         "strength": FloatProperty(name="Strength", default=strength, min=0, max=2, soft_max=1, update=upd,
-                                  description="How dark occluded areas get. 0 = no AO"),
+                                  description="How dark the occluded areas get (grooves, contact points). 0 = no AO, 1 = full. Typical: metals 0.6-1, gems 0.1-0.3"),
         "distance": FloatProperty(name="Distance", default=distance, min=0, soft_max=0.01, subtype="DISTANCE",
-                                  precision=4, update=upd, description="How far away geometry still occludes"),
+                                  precision=4, update=upd, description="How far another surface can be and still darken this one. Small = only tight crevices, large = soft wide shading. 0 = no AO"),
         "contrast": FloatProperty(name="Contrast", default=contrast, min=0.1, max=4, update=upd,
-                                  description="Above 1 keeps AO tight in the deepest crevices, below 1 spreads it"),
+                                  description="1 = natural. Above 1 keeps AO tight in the deepest corners, below 1 spreads it wider and softer"),
         "tint": FloatVectorProperty(name="Tint", subtype="COLOR", size=3, min=0, max=1, default=(0, 0, 0),
-                                    update=upd, description="Colour of the occlusion. Black = plain darkening"),
+                                    update=upd, description="Colour the occluded areas fade towards. Black = plain darkening; a warm brown can look richer on gold"),
         "only_local": BoolProperty(name="Only Local", default=local, update=upd,
                                    description="Only the object itself occludes it, not neighbours "
                                                "(Cycles only). Stops prongs and settings darkening stones"),
@@ -323,11 +323,11 @@ class AOTUNER_PG_scene(bpy.types.PropertyGroup):
                           description="Off = every material renders exactly as before and scene AO "
                                       "comes back. On = AO Tuner takes over again")
     master: FloatProperty(name="Master", default=1.0, min=0, max=3, soft_max=2, update=_sync,
-                          description="Multiplies every material's AO strength")
+                          description="Scales the AO of every material at once. 1 = as set, 0.5 = half, 2 = double")
     debug: BoolProperty(name="Show AO Mask", default=False, update=_debug,
                         description="Render only the AO mask (white = open, black = occluded) to tune it")
     samples: IntProperty(name="AO Samples", default=16, min=1, max=128, update=_samples,
-                         description="AO rays per shading sample in Cycles. Higher = less noise, slower")
+                         description="AO rays per sample in Cycles. Raise to 32-64 if the AO looks grainy (slower)")
     calibrated: BoolProperty(default=False, options={"HIDDEN"})
     model_size: FloatProperty(name="Part Size", default=0.0, subtype="DISTANCE", precision=4,
                               description="Typical part size the distances were fitted to")
@@ -362,7 +362,7 @@ class AOTUNER_PG_material(bpy.types.PropertyGroup):
                            items=(("AUTO", "Auto", "Detect from the shader (transmission = gem, metallic = metal)",
                                    "AUTO", 0),) + tuple((k, l, d, i, n + 1) for k, l, d, i, n in CATS))
     follow: BoolProperty(name="Follow Category", default=True, update=_mat_follow,
-                         description="Use the category's settings. Off = this material keeps its own values")
+                         description="Linked: this material uses its category's sliders. Click to unlink and give it its own Strength, Distance, Contrast, Tint")
     only_local: BoolProperty(name="Only Local", default=False, update=_mat_local,
                              description="Only the object itself occludes it, not neighbours (Cycles only)")
     gem_follow: BoolProperty(name="Follow Gem Look", default=True, update=_gem_follow,
@@ -667,18 +667,60 @@ class AOTUNER_OT_gem_near_clear(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class AOTUNER_OT_help(bpy.types.Operator):
+    bl_idname = "aotuner.help"
+    bl_label = "AO Tuner Help"
+    bl_options = {"INTERNAL"}
+    topic: StringProperty(options={"SKIP_SAVE"})
+
+    @classmethod
+    def description(cls, context, props):
+        t = helptext.HELP.get(props.topic)
+        return f"{t[0]}: click for an explanation" if t else "Help"
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_popup(self, width=int(420 * context.preferences.system.ui_scale))
+
+    def draw(self, context):
+        title, ls = helptext.lines(self.topic)
+        col = self.layout.column(align=True)
+        col.label(text=title, icon="QUESTION")
+        col.separator()
+        for ln in ls:
+            if ln:
+                col.label(text=ln)
+            else:
+                col.separator(factor=0.6)
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
+def help_btn(layout, topic):
+    op = layout.operator("aotuner.help", text="", icon="QUESTION", emboss=False)
+    op.topic = topic
+
+
+def prow(layout, data, prop, topic, **kw):
+    """A property with its ? button on the same line."""
+    row = layout.row(align=True)
+    row.prop(data, prop, **kw)
+    help_btn(row, topic)
+    return row
+
+
 # --------------------------------------------------------------------- UI
 def draw_values(layout, mat):
     n = core.first_node(mat)
     if n is None:
         return
     col = layout.column(align=True)
-    col.prop(n.inputs["Strength"], "default_value", text="Strength")
-    col.prop(n.inputs["Distance"], "default_value", text="Distance")
-    col.prop(n.inputs["Contrast"], "default_value", text="Contrast")
+    for k in ("Strength", "Distance", "Contrast"):
+        prow(col, n.inputs[k], "default_value", k.lower(), text=k)
     row = layout.row(align=True)
     row.prop(n.inputs["Tint"], "default_value", text="")
     row.prop(mat.ao_tuner, "only_local", toggle=True)
+    help_btn(row, "only_local")
 
 
 def draw_material(layout, mat, context, show_name=True):
@@ -710,27 +752,32 @@ class AOTUNER_PT_main(bpy.types.Panel):
     def draw_header(self, context):
         self.layout.prop(settings(context), "enabled", text="")
 
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "overview")
+
     def draw(self, context):
         s = settings(context)
         lay = self.layout
         lay.active = s.enabled
-        lay.prop(s, "master", slider=True)
+        prow(lay, s, "master", "master", slider=True)
         if s.debug:
             box = lay.box()
             box.alert = True
             box.label(text="AO MASK VIEW IS ON", icon="ERROR")
             box.label(text="AO materials show grey (white = open,")
             box.label(text="dark = occluded). Renders look like this too.")
-            box.prop(s, "debug", text="Turn Off AO Mask", icon="HIDE_ON", toggle=True)
+            prow(box, s, "debug", "mask", text="Turn Off AO Mask", icon="HIDE_ON", toggle=True)
         else:
-            lay.prop(s, "debug", icon="HIDE_OFF", toggle=True)
+            prow(lay, s, "debug", "mask", icon="HIDE_OFF", toggle=True)
         col = lay.column(align=True)
         row = col.row(align=True)
         row.operator("aotuner.apply", text="Add to Selected", icon="ADD").scope = "SELECTED"
         row.operator("aotuner.apply", text="Add to Scene").scope = "SCENE"
+        help_btn(row, "add")
         row = col.row(align=True)
         row.operator("aotuner.remove", text="Remove Selected", icon="REMOVE").scope = "SELECTED"
         row.operator("aotuner.remove", text="Remove All").scope = "SCENE"
+        row.label(text="", icon="BLANK1")
         draw_active_material(lay, context)
         draw_scene_ao(lay.column(), context)
 
@@ -742,6 +789,7 @@ def draw_active_material(lay, context):
     box = lay.box()
     row = box.row()
     row.label(text="Active Material", icon="MATERIAL")
+    help_btn(row, "active")
     if m is None:
         box.label(text="Pick a material in the object's slot list")
         return
@@ -775,7 +823,9 @@ def draw_scene_ao(col, context):
         box.operator("aotuner.scene_ao_off", icon="CANCEL")
     elif saved is True:
         box = col.box()
-        box.label(text="Scene AO turned off by AO Tuner", icon="INFO")
+        row = box.row()
+        row.label(text="Scene AO turned off by AO Tuner", icon="INFO")
+        help_btn(row, "scene_ao")
         box.label(text="One AO for all materials fights per-material AO.")
         box.label(text="Restored when AO Tuner is off or removed.")
 
@@ -786,6 +836,9 @@ class AOTUNER_PT_categories(bpy.types.Panel):
     bl_region_type = "UI"
     bl_category = "AO Tuner"
     bl_parent_id = "AOTUNER_PT_main"
+
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "categories")
 
     def draw(self, context):
         s = settings(context)
@@ -800,12 +853,14 @@ class AOTUNER_PT_categories(bpy.types.Panel):
             box = self.layout.box()
             box.label(text=f"{label}  ({n})", icon=icon)
             col = box.column(align=True)
-            col.prop(cat, "strength", slider=True)
-            col.prop(cat, "distance")
-            col.prop(cat, "contrast")
+            prow(col, cat, "strength", "strength", slider=True)
+            prow(col, cat, "distance", "distance")
+            prow(col, cat, "contrast", "contrast")
             row = box.row(align=True)
             row.prop(cat, "tint", text="")
+            help_btn(row, "tint")
             row.prop(cat, "only_local", toggle=True)
+            help_btn(row, "only_local")
 
 
 class AOTUNER_PT_materials(bpy.types.Panel):
@@ -814,6 +869,9 @@ class AOTUNER_PT_materials(bpy.types.Panel):
     bl_region_type = "UI"
     bl_category = "AO Tuner"
     bl_parent_id = "AOTUNER_PT_main"
+
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "materials")
 
     def draw(self, context):
         s = settings(context)
@@ -832,6 +890,9 @@ class AOTUNER_PT_object(bpy.types.Panel):
     bl_category = "AO Tuner"
     bl_parent_id = "AOTUNER_PT_main"
 
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "object")
+
     def draw(self, context):
         o = context.active_object
         if o is None:
@@ -840,6 +901,7 @@ class AOTUNER_PT_object(bpy.types.Panel):
         row = self.layout.row(align=True)
         row.prop(o, "ao_tuner_mult", slider=True)
         row.operator("aotuner.copy_object", text="", icon="PASTEDOWN")
+        help_btn(row, "object")
 
 
 class AOTUNER_PT_render(bpy.types.Panel):
@@ -849,6 +911,9 @@ class AOTUNER_PT_render(bpy.types.Panel):
     bl_category = "AO Tuner"
     bl_parent_id = "AOTUNER_PT_main"
     bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "render")
 
     def draw(self, context):
         sc = context.scene
@@ -898,6 +963,9 @@ class AOTUNER_PT_gem(bpy.types.Panel):
     def draw_header(self, context):
         self.layout.prop(settings(context).boost, "enabled", text="")
 
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "gem")
+
     def draw(self, context):
         s = settings(context)
         lay = self.layout
@@ -922,20 +990,23 @@ class AOTUNER_PT_gem_look(bpy.types.Panel):
     bl_category = "AO Tuner"
     bl_parent_id = "AOTUNER_PT_gem"
 
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "gem_look")
+
     def draw(self, context):
         b = settings(context).boost
         lay = self.layout
-        lay.prop(b, "preset")
+        prow(lay, b, "preset", "gem_preset")
         col = lay.column(align=True)
-        col.prop(b, "fire", slider=True)
-        col.prop(b, "sparkle", slider=True)
-        col.prop(b, "iridescence")
+        prow(col, b, "fire", "gem_fire", slider=True)
+        prow(col, b, "sparkle", "gem_sparkle", slider=True)
+        prow(col, b, "iridescence", "gem_ab")
         col = lay.column(align=True)
-        col.prop(b, "ior")
-        col.prop(b, "abbe")
-        col.prop(b, "roughness", slider=True)
-        lay.prop(b, "tint")
-        lay.prop(b, "blend", slider=True)
+        prow(col, b, "ior", "gem_ior")
+        prow(col, b, "abbe", "gem_ior")
+        prow(col, b, "roughness", "gem_frost", slider=True)
+        prow(lay, b, "tint", "gem_tint_blend")
+        prow(lay, b, "blend", "gem_tint_blend", slider=True)
 
 
 class AOTUNER_PT_gem_materials(bpy.types.Panel):
@@ -945,6 +1016,9 @@ class AOTUNER_PT_gem_materials(bpy.types.Panel):
     bl_category = "AO Tuner"
     bl_parent_id = "AOTUNER_PT_gem"
     bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "gem_stones")
 
     def draw(self, context):
         mats = scene_boosted(context.scene)
@@ -965,16 +1039,17 @@ class AOTUNER_PT_gem_render(bpy.types.Panel):
     def draw_header(self, context):
         self.layout.prop(settings(context).boost, "render_boost", text="")
 
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "gem_render")
+
     def draw(self, context):
         b = settings(context).boost
         lay = self.layout
         lay.active = b.render_boost
         col = lay.column(align=True)
-        col.prop(b, "glossy_bounces")
-        col.prop(b, "transmission_bounces")
-        col.prop(b, "clamp_indirect")
-        col.prop(b, "filter_glossy")
-        lay.prop(b, "caustics")
+        for k in ("glossy_bounces", "transmission_bounces", "clamp_indirect", "filter_glossy"):
+            prow(col, b, k, "gem_render")
+        prow(lay, b, "caustics", "gem_render")
         if context.scene.render.engine != "CYCLES":
             lay.label(text="These are Cycles settings. In EEVEE,", icon="INFO")
             lay.label(text="Fire and caustics don't render.")
@@ -995,6 +1070,9 @@ class AOTUNER_PT_gem_near(bpy.types.Panel):
     bl_parent_id = "AOTUNER_PT_gem"
     bl_options = {"DEFAULT_CLOSED"}
 
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "gem_near")
+
     def draw(self, context):
         b = settings(context).boost
         lay = self.layout
@@ -1002,8 +1080,8 @@ class AOTUNER_PT_gem_near(bpy.types.Panel):
         col.label(text="Stones let light through, so beads and")
         col.label(text="settings touching them shouldn't go dark.")
         col.label(text="Only metal parts change, stones keep their AO.")
-        lay.prop(b, "near_margin")
-        lay.prop(b, "near_ao", slider=True)
+        prow(lay, b, "near_margin", "gem_near")
+        prow(lay, b, "near_ao", "gem_near", slider=True)
         row = lay.row(align=True)
         row.operator("aotuner.gem_near", icon="VIEWZOOM")
         row.operator("aotuner.gem_near_clear", text="", icon="X")
@@ -1017,6 +1095,9 @@ class AOTUNER_PT_material_props(bpy.types.Panel):
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "material"
+
+    def draw_header_preset(self, context):
+        help_btn(self.layout, "overview")
 
     @classmethod
     def poll(cls, context):
@@ -1041,7 +1122,7 @@ class AOTUNER_PT_material_props(bpy.types.Panel):
 
 classes = (CatMetal, CatGem, CatOther, AOTUNER_PG_boost, AOTUNER_PG_scene, AOTUNER_PG_material,
            AOTUNER_OT_apply, AOTUNER_OT_remove, AOTUNER_OT_reset, AOTUNER_OT_copy_object,
-           AOTUNER_OT_scene_ao_off, AOTUNER_OT_fit, AOTUNER_OT_gem_apply, AOTUNER_OT_gem_remove, AOTUNER_OT_gem_reset,
+           AOTUNER_OT_scene_ao_off, AOTUNER_OT_fit, AOTUNER_OT_help, AOTUNER_OT_gem_apply, AOTUNER_OT_gem_remove, AOTUNER_OT_gem_reset,
            AOTUNER_OT_gem_near, AOTUNER_OT_gem_near_clear,
            AOTUNER_PT_main, AOTUNER_PT_categories, AOTUNER_PT_materials, AOTUNER_PT_object,
            AOTUNER_PT_render, AOTUNER_PT_gem, AOTUNER_PT_gem_look, AOTUNER_PT_gem_materials,
