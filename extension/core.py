@@ -217,6 +217,50 @@ def materials_of(objects):
     return out
 
 
+# --------------------------------------------------------------------- on / off
+def set_muted(mats, muted):
+    """Muted group nodes pass the original shader straight through: the material renders
+    exactly as before and the AO rays cost nothing."""
+    for m in mats:
+        for n in tuned_nodes(m):
+            n.mute = muted
+
+
+SCENE_SAVE = "aotuner_scene_ao"   # scene ID-prop: scene AO state from before AO Tuner took over
+
+
+def scene_ao_on(scene):
+    return bool(getattr(scene.cycles, "use_fast_gi", False))
+
+
+def take_over_scene_ao(scene):
+    """Remember the scene AO state once, then switch Cycles Fast GI off.
+    Returns True if it was on and got switched off now."""
+    if SCENE_SAVE not in scene:
+        scene[SCENE_SAVE] = {"use_fast_gi": int(scene_ao_on(scene))}
+    if scene_ao_on(scene):
+        scene.cycles.use_fast_gi = False
+        return True
+    return False
+
+
+def give_back_scene_ao(scene):
+    """Put scene AO back to how it was before AO Tuner. Returns True if it was switched back on."""
+    saved = scene.get(SCENE_SAVE)
+    if saved is None:
+        return False
+    was_on = bool(saved.get("use_fast_gi", 0))
+    scene.cycles.use_fast_gi = was_on
+    del scene[SCENE_SAVE]
+    return was_on
+
+
+def saved_scene_ao(scene):
+    """None = AO Tuner has not touched scene AO; True/False = Fast GI state it saved."""
+    saved = scene.get(SCENE_SAVE)
+    return None if saved is None else bool(saved.get("use_fast_gi", 0))
+
+
 # --------------------------------------------------------------------- scene state
 def sync_scene(scene, enabled, master, debug):
     scene[MASTER_PROP] = (float(master) if enabled else 0.0) - 1.0

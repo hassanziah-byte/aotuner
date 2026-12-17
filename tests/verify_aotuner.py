@@ -45,8 +45,21 @@ orig_src = {m.name: m.node_tree.nodes["Material Output"].inputs["Surface"].links
             for m in (gold, glass, floor)}
 n_nodes = {m.name: len(m.node_tree.nodes) for m in (gold, glass, floor)}
 
+# ---- render checks (debug mask makes AO directly measurable)
+tmp = os.environ.get("AOT_OUT") or tempfile.mkdtemp()
+def render(tag):
+    p = os.path.join(tmp, tag + ".png"); sc.render.filepath = p
+    bpy.ops.render.render(write_still=True)
+    img = bpy.data.images.load(p); px = list(img.pixels); bpy.data.images.remove(img)
+    return [sum(px[i:i + 3]) / 3 for i in range(0, len(px), 4)]
+def diff(a, b): return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
+
+sc.cycles.use_fast_gi = True          # scene AO on before AO Tuner arrives
+orig = render("orig")
+
 for o in bpy.context.view_layer.objects: o.select_set(o in (ring, stone))
 bpy.ops.aotuner.apply(scope="SELECTED")
+check(not sc.cycles.use_fast_gi and core.saved_scene_ao(sc) is True, "Add turns scene AO off and remembers it")
 check(core.is_tuned(gold) and core.is_tuned(glass) and not core.is_tuned(floor), "added to selected only")
 s = sc.ao_tuner
 ng, nc = core.first_node(gold), core.first_node(glass)
@@ -65,15 +78,6 @@ check(not core.node_is_local(nc), "per-material Only Local swaps group")
 bpy.ops.aotuner.reset(material=glass.name)
 check(abs(nc.inputs["Strength"].default_value - 0.9) < 1e-6 and core.node_is_local(nc), "reset to category")
 
-# ---- render checks (debug mask makes AO directly measurable)
-tmp = os.environ.get("AOT_OUT") or tempfile.mkdtemp()
-def render(tag):
-    p = os.path.join(tmp, tag + ".png"); sc.render.filepath = p
-    bpy.ops.render.render(write_still=True)
-    img = bpy.data.images.load(p); px = list(img.pixels); bpy.data.images.remove(img)
-    return [sum(px[i:i + 3]) / 3 for i in range(0, len(px), 4)]
-def diff(a, b): return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
-
 s.metal.strength = 1.0; s.metal.distance = 0.003
 s.debug = True
 mask = render("mask")
@@ -81,9 +85,14 @@ s.debug = False
 base = render("on")
 check(diff(mask, base) > 0.003, f"debug mask differs from the beauty render ({diff(mask, base):.4f})")
 s.enabled = False
+check(all(n.mute for m in (gold, glass) for n in core.tuned_nodes(m)), "off mutes every AO node")
+check(sc.cycles.use_fast_gi and core.saved_scene_ao(sc) is None, "off restores scene AO")
 off = render("off")
 check(diff(base, off) > 0.002, f"disabling changes the render ({diff(base, off):.4f})")
+check(diff(orig, off) < 0.0005, f"off render == original render ({diff(orig, off):.5f})")
 s.enabled = True
+check(not any(n.mute for m in (gold, glass) for n in core.tuned_nodes(m)), "on unmutes")
+check(not sc.cycles.use_fast_gi and core.saved_scene_ao(sc) is True, "on takes scene AO over again")
 ring.ao_tuner_mult = 0.0
 check(abs(ring.get(core.OBJ_PROP) + 1.0) < 1e-6, "object multiplier stored as offset")
 ring0 = render("ring0")
@@ -96,8 +105,17 @@ for m in (gold, glass, floor):
     out = m.node_tree.nodes["Material Output"].inputs["Surface"].links[0].from_socket
     check(not core.is_tuned(m) and out.identifier == orig_src[m.name] and out.node.bl_idname == "ShaderNodeBsdfPrincipled"
           and len(m.node_tree.nodes) == n_nodes[m.name], f"{m.name} restored")
+check(sc.cycles.use_fast_gi and core.saved_scene_ao(sc) is None, "Remove All restores scene AO")
 restored = render("restored")
-check(diff(off, restored) < 0.002, f"render after Remove == render without AO ({diff(off, restored):.4f})")
+check(diff(orig, restored) < 0.0005, f"render after Remove == original render ({diff(orig, restored):.5f})")
+
+# scene AO that was already off stays off
+sc.cycles.use_fast_gi = False
+bpy.ops.aotuner.apply(scope="SELECTED")
+check(core.saved_scene_ao(sc) is False, "already-off scene AO remembered as off")
+s.enabled = False; s.enabled = True
+bpy.ops.aotuner.remove(scope="SCENE")
+check(not sc.cycles.use_fast_gi and core.saved_scene_ao(sc) is None, "already-off scene AO stays off")
 
 at.unregister()
 print("RESULT", "OK" if not fails else f"{len(fails)} FAIL")

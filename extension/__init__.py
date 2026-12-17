@@ -48,6 +48,48 @@ def _sync(self, context):
     core.sync_scene(context.scene, s.enabled, s.master, s.debug)
 
 
+SCENE_AO_WHY = ("Cycles Fast GI adds the same AO to every material, which would fight "
+                "per-material AO")
+
+
+def notify(context, title, lines, icon="INFO"):
+    """Popup that stays readable (reports from property updates are invisible)."""
+    def draw(menu, _context):
+        for ln in lines:
+            menu.layout.label(text=ln)
+    if not bpy.app.background and getattr(context, "window", None) is not None:
+        try:
+            context.window_manager.popup_menu(draw, title=title, icon=icon)
+        except Exception:
+            pass
+    print(f"AO Tuner: {title}: " + " ".join(lines))
+
+
+def _enabled(self, context):
+    """Off = every tuned material renders exactly as before and scene AO comes back."""
+    sc = context.scene
+    s = sc.ao_tuner
+    mats = scene_tuned(sc)
+    core.set_muted(mats, not s.enabled)
+    _sync(self, context)
+    if not mats:
+        return
+    if s.enabled:
+        if core.take_over_scene_ao(sc):
+            notify(context, "AO Tuner on: scene AO turned off",
+                   [SCENE_AO_WHY + ".", "It comes back when you turn AO Tuner off or remove it."])
+    else:
+        if core.give_back_scene_ao(sc):
+            notify(context, "AO Tuner off: everything restored",
+                   ["Materials render exactly as before.", "Scene AO (Cycles Fast GI) is back on."])
+
+
+def release_scene_if_unused(context):
+    if not scene_tuned(context.scene):
+        return core.give_back_scene_ao(context.scene)
+    return False
+
+
 def _samples(self, context):
     core.set_samples(context.scene.ao_tuner.samples)
 
@@ -79,8 +121,9 @@ CatOther = make_category("OTHER", 0.5, 0.001, 1.0, False)
 
 
 class AOTUNER_PG_scene(bpy.types.PropertyGroup):
-    enabled: BoolProperty(name="Enabled", default=True, update=_sync,
-                          description="Turn all AO Tuner occlusion on/off without removing it")
+    enabled: BoolProperty(name="Enabled", default=True, update=_enabled,
+                          description="Off = every material renders exactly as before and scene AO "
+                                      "comes back. On = AO Tuner takes over again")
     master: FloatProperty(name="Master", default=1.0, min=0, max=3, soft_max=2, update=_sync,
                           description="Multiplies every material's AO strength")
     debug: BoolProperty(name="Show AO Mask", default=False, update=_sync,
@@ -160,13 +203,23 @@ class AOTUNER_OT_apply(bpy.types.Operator):
             cat = getattr(s, CAT_ATTR[key])
             if core.insert(m, cat.only_local, s.samples):
                 push(m, cat); counts[key] += 1
+                core.set_muted([m], not s.enabled)
         core.sync_scene(context.scene, s.enabled, s.master, s.debug)
         n = sum(counts.values())
+        if not n:
+            self.report({"WARNING"}, "Nothing new to add AO to")
+            return {"FINISHED"}
         msg = (f"AO added to {n} material(s): {counts['METAL']} metal, {counts['GEM']} gem/glass, "
                f"{counts['OTHER']} other")
         if skipped:
             msg += f" ({skipped} linked/no-node material(s) skipped)"
-        self.report({"INFO"} if n else {"WARNING"}, msg if n else "Nothing new to add AO to")
+        if s.enabled and core.take_over_scene_ao(context.scene):
+            msg += (". Scene AO (Cycles Fast GI) turned OFF so it can't add one AO to every material."
+                    " It comes back when AO Tuner is turned off or removed")
+            notify(context, "Scene AO turned off",
+                   [SCENE_AO_WHY + ".", "AO Tuner now controls AO per material.",
+                    "It comes back when you turn AO Tuner off or remove it."])
+        self.report({"INFO"}, msg)
         return {"FINISHED"}
 
 
@@ -183,7 +236,10 @@ class AOTUNER_OT_remove(bpy.types.Operator):
         for m in _targets(context, self.scope, self.material):
             if core.remove(m):
                 n += 1
-        self.report({"INFO"}, f"AO removed from {n} material(s)")
+        msg = f"AO removed from {n} material(s)"
+        if release_scene_if_unused(context):
+            msg += ". Scene AO (Cycles Fast GI) is back on"
+        self.report({"INFO"}, msg)
         return {"FINISHED"}
 
 
@@ -227,7 +283,8 @@ class AOTUNER_OT_scene_ao_off(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
-        context.scene.cycles.use_fast_gi = False
+        core.take_over_scene_ao(context.scene)
+        self.report({"INFO"}, "Scene AO off. AO Tuner restores it when turned off or removed")
         return {"FINISHED"}
 
 
@@ -287,6 +344,22 @@ class AOTUNER_PT_main(bpy.types.Panel):
         row = col.row(align=True)
         row.operator("aotuner.remove", text="Remove Selected", icon="REMOVE").scope = "SELECTED"
         row.operator("aotuner.remove", text="Remove All").scope = "SCENE"
+        draw_scene_ao(lay.column(), context)
+
+
+def draw_scene_ao(col, context):
+    sc = context.scene
+    saved = core.saved_scene_ao(sc)
+    if core.scene_ao_on(sc) and sc.render.engine == "CYCLES" and scene_tuned(sc) and sc.ao_tuner.enabled:
+        box = col.box()
+        box.label(text="Cycles Fast GI is on again:", icon="ERROR")
+        box.label(text="it adds one AO on top of every material")
+        box.operator("aotuner.scene_ao_off", icon="CANCEL")
+    elif saved is True:
+        box = col.box()
+        box.label(text="Scene AO turned off by AO Tuner", icon="INFO")
+        box.label(text="One AO for all materials fights per-material AO.")
+        box.label(text="Restored when AO Tuner is off or removed.")
 
 
 class AOTUNER_PT_categories(bpy.types.Panel):
@@ -360,11 +433,11 @@ class AOTUNER_PT_render(bpy.types.Panel):
         lay = self.layout
         lay.prop(settings(context), "samples")
         if sc.render.engine == "CYCLES":
-            if getattr(sc.cycles, "use_fast_gi", False):
-                box = lay.box()
-                box.label(text="Cycles Fast GI is on:", icon="ERROR")
-                box.label(text="it adds one AO to every material")
-                box.operator("aotuner.scene_ao_off", icon="CANCEL")
+            saved = core.saved_scene_ao(sc)
+            if core.scene_ao_on(sc):
+                lay.label(text="Scene AO (Fast GI) is on", icon="ERROR")
+            elif saved is False:
+                lay.label(text="Scene AO was already off", icon="CHECKMARK")
             else:
                 lay.label(text="Scene AO off: AO Tuner is in control", icon="CHECKMARK")
         else:
