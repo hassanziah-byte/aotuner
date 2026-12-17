@@ -64,11 +64,23 @@ n_nodes = {m.name: len(m.node_tree.nodes) for m in (gold, crystal, floor)}
 orig = render("orig")
 s = sc.ao_tuner; b = s.boost
 
+# clear warnings when nothing can be boosted
+op = at.AOTUNER_OT_gem_apply
+class Fake: pass
+f = Fake(); f.scope, f.material = "SELECTED", ""
+for o in sc.objects: o.select_set(o == far)
+msg = op.why_nothing(f, bpy.context)
+check("Gold = Metals" in msg and "category" in msg, f"no-gem warning names the materials ({msg})")
+for o in sc.objects: o.select_set(False)
+check("Nothing selected" in op.why_nothing(f, bpy.context), "nothing-selected warning")
+
 # AO first, then Gem Boost -> Gem Boost must sit before AO
 for o in sc.objects: o.select_set(o.type == "MESH")
 bpy.ops.aotuner.apply(scope="SELECTED")
 bpy.ops.aotuner.gem_apply(scope="SCENE")
 check(gem.is_boosted(crystal) and not gem.is_boosted(gold) and not gem.is_boosted(floor), "only gem material boosted")
+f.scope = "SCENE"
+check("Already boosted: Crystal" in op.why_nothing(f, bpy.context), "already-boosted warning")
 ao_node = out_src(crystal)
 check(ao_node.get(core.TAG) and ao_node.inputs[0].links[0].from_node.get(gem.TAG), "order: shader > Gem Boost > AO > Output")
 gn = gem.first_node(crystal)

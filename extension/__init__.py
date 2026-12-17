@@ -420,6 +420,23 @@ class AOTUNER_OT_gem_apply(bpy.types.Operator):
     scope: EnumProperty(items=SCOPE, default="SELECTED")
     material: StringProperty()
 
+    def why_nothing(self, context):
+        """Say exactly why nothing was boosted and what to do about it."""
+        where = {"SELECTED": "the selected objects", "SCENE": "this scene"}.get(self.scope, self.material)
+        if self.scope == "SELECTED" and not context.selected_objects:
+            return "Nothing selected. Select the stones (or use Boost Scene)"
+        mats = _targets(context, self.scope, self.material)
+        if not mats:
+            return f"No materials on {where}"
+        gems = [m for m in mats if effective_cat(m) == "GEM"]
+        if gems and all(gem.is_boosted(m) for m in gems):
+            return f"Already boosted: {', '.join(m.name for m in gems[:4])}. Tune them in Gem Look"
+        if gems:
+            return f"Can't edit {', '.join(m.name for m in gems[:4])} (linked or no nodes)"
+        found = ", ".join(f"{m.name} = {CAT_LABEL[effective_cat(m)]}" for m in mats[:4])
+        return (f"No Gems & Glass materials on {where} ({found}). If a stone material is listed as "
+                f"something else, set its category to Gems & Glass in Properties > Material > AO Tuner")
+
     def execute(self, context):
         b = settings(context).boost
         gem.group()
@@ -431,7 +448,7 @@ class AOTUNER_OT_gem_apply(bpy.types.Operator):
                 m.ao_tuner.gem_follow = True
                 gem.set_values(m, **boost_vals(b)); n += 1
         if not n:
-            self.report({"WARNING"}, "No new gem/glass materials found (check their category)")
+            self.report({"WARNING"}, self.why_nothing(context))
             return {"FINISHED"}
         lines = apply_state(context)
         msg = f"Gem Boost added to {n} material(s)"
@@ -838,8 +855,9 @@ class AOTUNER_PT_material_props(bpy.types.Panel):
         if core.is_tuned(m):
             draw_material(self.layout, m, context, show_name=False)
         else:
-            row = self.layout.row()
-            row.label(text=f"Detected: {CAT_LABEL[effective_cat(m)]}")
+            row = self.layout.row(align=True)
+            row.prop(m.ao_tuner, "category", text="")
+            row.label(text=f"= {CAT_LABEL[effective_cat(m)]}")
             op = row.operator("aotuner.apply", text="Add AO", icon="ADD")
             op.scope, op.material = "MATERIAL", m.name
         if gem.is_boosted(m):
