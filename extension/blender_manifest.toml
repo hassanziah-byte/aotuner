@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+
+id = "aotuner"
+version = "0.1.0-alpha"
+name = "AO Tuner"
+tagline = "Separate ambient occlusion for every material, metals vs gems"
+maintainer = "hassanziah-byte"
+type = "add-on"
+
+blender_version_min = "5.3.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+tags = ["Material", "Node", "Render"]
