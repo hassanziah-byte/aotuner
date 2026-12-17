@@ -6,13 +6,14 @@ import bpy
 TAG = "aotuner"                      # ID-prop tag on every node we add
 GROUP = "AO Tuner"                   # regular AO (sees all objects)
 GROUP_LOCAL = "AO Tuner · Local"     # Only Local: object only occludes itself
-GROUP_VERSION = 1
+GROUP_VERSION = 2
 
 # Custom properties the shader reads through Attribute nodes. Each one stores
 # (value - 1) so a missing property (Attribute node returns 0) means "x1".
 OBJ_PROP = "aotuner_obj"         # on objects: per-object multiplier - 1
 MASTER_PROP = "aotuner_master"   # on scene: global multiplier - 1 (0 when disabled -> -1)
 DEBUG_PROP = "aotuner_debug"     # on scene: 1 = show AO mask instead of the material
+NEAR_PROP = "aotuner_near"       # on objects: metal-next-to-stones multiplier - 1 (metal faces only)
 
 INPUTS = ("Strength", "Distance", "Contrast", "Tint")
 
@@ -39,6 +40,10 @@ def _build(name, local, samples):
     s = it.new_socket("Tint", in_out="INPUT", socket_type="NodeSocketColor")
     s.default_value = (0.0, 0.0, 0.0, 1.0)
     s.description = "Colour of the occlusion. Black = plain darkening"
+    s = it.new_socket("Metal", in_out="INPUT", socket_type="NodeSocketFloat")
+    s.default_value, s.min_value, s.max_value = 0.0, 0.0, 1.0
+    s.hide_value = True
+    s.description = "Set by AO Tuner: 1 on metal materials, so 'metal touching stones' only affects metal"
     it.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
 
     N, L = g.nodes, g.links
@@ -71,6 +76,8 @@ def _build(name, local, samples):
     occ = math("MULTIPLY", -110, 150, occ, gi.outputs["Strength"])
     objm = math("ADD", -280, -100, attr("OBJECT", OBJ_PROP, -480, -100), 1.0)
     occ = math("MULTIPLY", 60, 150, occ, objm)
+    near = math("MULTIPLY", -280, -420, attr("OBJECT", NEAR_PROP, -480, -420), gi.outputs["Metal"])
+    occ = math("MULTIPLY", 140, 0, occ, math("ADD", -110, -420, near, 1.0))
     mast = math("ADD", -280, -260, attr("VIEW_LAYER", MASTER_PROP, -480, -260), 1.0)
     fac = math("MULTIPLY", 230, 150, occ, mast, clamp=True)
 
@@ -95,8 +102,42 @@ def group(local, samples=16):
     name = GROUP_LOCAL if local else GROUP
     g = bpy.data.node_groups.get(name)
     if g is None or g.get(TAG) != GROUP_VERSION:
+        # rebuilding recreates the sockets: keep every material's values across the upgrade
+        keep = []
+        if g is not None:
+            for m in bpy.data.materials:
+                if m.node_tree:
+                    for n in m.node_tree.nodes:
+                        if n.bl_idname == "ShaderNodeGroup" and n.node_tree == g:
+                            vals = {i.name: tuple(i.default_value) if i.name == "Tint" else i.default_value
+                                    for i in n.inputs if hasattr(i, "default_value")}
+                            ins = {i.name: i.links[0].from_socket for i in n.inputs if i.is_linked}
+                            outs = [l.to_socket for o in n.outputs for l in o.links]
+                            keep.append((m.node_tree, n, vals, ins, outs))
         g = _build(name, local, samples)
+        for nt, n, vals, ins, outs in keep:      # sockets were recreated: restore values and wiring
+            for k, v in vals.items():
+                if k in n.inputs:
+                    n.inputs[k].default_value = v
+            for k, src in ins.items():
+                if k in n.inputs and not n.inputs[k].is_linked:
+                    nt.links.new(src, n.inputs[k])
+            for dst in outs:
+                if not dst.is_linked:
+                    nt.links.new(n.outputs[0], dst)
     return g
+
+
+def upgrade_groups():
+    for name, local in ((GROUP, False), (GROUP_LOCAL, True)):
+        if bpy.data.node_groups.get(name) is not None:
+            group(local)
+
+
+def set_metal_flag(mat, is_metal):
+    for n in tuned_nodes(mat):
+        if "Metal" in n.inputs:
+            n.inputs["Metal"].default_value = 1.0 if is_metal else 0.0
 
 
 def set_samples(samples):

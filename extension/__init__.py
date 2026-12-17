@@ -2,7 +2,7 @@
 import bpy
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, PointerProperty, StringProperty)
-from . import core
+from . import core, gem
 
 CATS = (("METAL", "Metals", "Gold, silver, copper, any metallic material", "SHADING_RENDERED", 0),
         ("GEM", "Gems & Glass", "Crystals, diamonds, glass, anything transmissive", "SHADING_SOLID", 1),
@@ -34,6 +34,7 @@ def push(mat, cat):
     finally:
         del mat.ao_tuner["_pushing"]
     core.set_values(mat, cat.strength, cat.distance, cat.contrast, cat.tint, cat.only_local)
+    core.set_metal_flag(mat, effective_cat(mat) == "METAL")
 
 
 def push_category(scene, key):
@@ -65,29 +66,46 @@ def notify(context, title, lines, icon="INFO"):
     print(f"AO Tuner: {title}: " + " ".join(lines))
 
 
-def _enabled(self, context):
-    """Off = every tuned material renders exactly as before and scene AO comes back."""
+def scene_boosted(scene, only_selected=False, context=None):
+    objs = context.selected_objects if (only_selected and context) else scene.objects
+    return [m for m in core.materials_of(objs) if gem.is_boosted(m)]
+
+
+def apply_state(context):
+    """Single place that makes the scene match the switches. AO Tuner off = everything
+    (AO, Gem Boost, scene AO, render settings) exactly as before. Returns popup lines."""
     sc = context.scene
     s = sc.ao_tuner
-    mats = scene_tuned(sc)
-    core.set_muted(mats, not s.enabled)
-    _sync(self, context)
-    if not mats:
-        return
-    if s.enabled:
+    b = s.boost
+    ao_mats, gem_mats = scene_tuned(sc), scene_boosted(sc)
+    core.upgrade_groups()
+    for m in ao_mats:
+        core.set_metal_flag(m, effective_cat(m) == "METAL")
+    core.set_muted(ao_mats, not s.enabled)
+    gem.set_muted(gem_mats, not (s.enabled and b.enabled))
+    core.sync_scene(sc, s.enabled, s.master, s.debug)
+    lines = []
+    if s.enabled and ao_mats:
         if core.take_over_scene_ao(sc):
-            notify(context, "AO Tuner on: scene AO turned off",
-                   [SCENE_AO_WHY + ".", "It comes back when you turn AO Tuner off or remove it."])
-    else:
-        if core.give_back_scene_ao(sc):
-            notify(context, "AO Tuner off: everything restored",
-                   ["Materials render exactly as before.", "Scene AO (Cycles Fast GI) is back on."])
+            lines += ["Scene AO (Cycles Fast GI) turned OFF:", "  " + SCENE_AO_WHY + ".",
+                      "  It comes back when AO Tuner is turned off or removed."]
+    elif core.give_back_scene_ao(sc):
+        lines += ["Scene AO (Cycles Fast GI) restored."]
+    if s.enabled and b.enabled and b.render_boost and gem_mats and sc.render.engine == "CYCLES":
+        if gem.take_render(sc, b):
+            lines += ["Gem render settings applied (more bounces, no indirect clamp).",
+                      "  Your own values are saved and come back when Gem Boost is off."]
+    elif gem.give_render(sc):
+        lines += ["Render settings restored to your own values."]
+    return lines
 
 
-def release_scene_if_unused(context):
-    if not scene_tuned(context.scene):
-        return core.give_back_scene_ao(context.scene)
-    return False
+def _toggle(self, context):
+    lines = apply_state(context)
+    s = context.scene.ao_tuner
+    if lines:
+        title = "AO Tuner on" if s.enabled else "AO Tuner off: everything restored"
+        notify(context, title, lines)
 
 
 def _samples(self, context):
@@ -120,8 +138,100 @@ CatGem = make_category("GEM", 0.15, 0.0003, 1.5, True)
 CatOther = make_category("OTHER", 0.5, 0.001, 1.0, False)
 
 
+def boost_vals(b):
+    return {"Blend": b.blend, "IOR": b.ior, "Abbe": b.abbe, "Fire": b.fire, "Roughness": b.roughness,
+            "Tint": b.tint, "Sparkle": b.sparkle, "Iridescence": b.iridescence}
+
+
+def push_boost(scene):
+    b = scene.ao_tuner.boost
+    for m in scene_boosted(scene):
+        if m.ao_tuner.gem_follow:
+            gem.set_values(m, **boost_vals(b))
+
+
+def _boost(self, context):
+    push_boost(context.scene)
+
+
+def _preset(self, context):
+    if self.preset != "CUSTOM" and not self.get("_lock"):
+        _, ior, abbe = gem.PRESETS[self.preset]
+        self["_lock"] = True
+        try:
+            self.ior, self.abbe = ior, abbe
+        finally:
+            del self["_lock"]
+    push_boost(context.scene)
+
+
+def _optic(self, context):
+    """Hand-edited IOR/Abbe -> preset becomes Custom."""
+    if not self.get("_lock"):
+        self["_lock"] = True
+        try:
+            self.preset = "CUSTOM"
+        finally:
+            del self["_lock"]
+    push_boost(context.scene)
+
+
+def _render(self, context):
+    apply_state(context)
+
+
+def _near_ao(self, context):
+    for o in context.scene.objects:
+        if o.get(gem.NEAR_TAG):
+            gem.set_near(o, self.near_ao)
+
+
+class AOTUNER_PG_boost(bpy.types.PropertyGroup):
+    enabled: BoolProperty(name="Gem Boost", default=True, update=_toggle,
+                          description="Off = gem materials and render settings exactly as before")
+    preset: EnumProperty(name="Stone", default="DIAMOND", update=_preset,
+                         items=tuple((k, v[0], f"IOR {v[1]}, Abbe {v[2]:g}") for k, v in gem.PRESETS.items())
+                         + (("CUSTOM", "Custom", "Your own IOR / Abbe"),))
+    ior: FloatProperty(name="IOR", default=2.42, min=1.0, max=3.0, update=_optic,
+                       description="Refractive index. Higher = more internal reflection = more sparkle")
+    abbe: FloatProperty(name="Abbe", default=55.0, min=5.0, max=100.0, update=_optic,
+                        description="Abbe number of the stone. Lower = stronger colour split")
+    fire: FloatProperty(name="Fire", default=1.5, min=0.0, max=4.0, update=_boost,
+                        description="Rainbow fire. 0 = none, 1 = physically correct, above 1 = exaggerated")
+    sparkle: FloatProperty(name="Sparkle", default=0.1, min=0.0, max=1.0, update=_boost,
+                           description="Extra mirror highlights on the facets (artistic boost)")
+    roughness: FloatProperty(name="Frost", default=0.0, min=0.0, max=0.5, update=_boost,
+                             description="Surface roughness. Keep near 0 for crisp sparkle")
+    iridescence: FloatProperty(name="AB Coating", default=0.0, min=0.0, max=1500.0, update=_boost,
+                               description="Aurora Borealis coating: thin-film thickness in nm. "
+                                           "0 = off, 250-600 = rainbow sheen")
+    tint: FloatVectorProperty(name="Tint", subtype="COLOR", size=3, min=0, max=1, default=(1, 1, 1),
+                              update=_boost, description="Stone colour. White = clear crystal")
+    blend: FloatProperty(name="Blend", default=1.0, min=0.0, max=1.0, subtype="FACTOR", update=_boost,
+                         description="1 = full Gem Boost look, 0 = your original gem shader")
+    render_boost: BoolProperty(name="Gem Render Settings", default=True, update=_render,
+                               description="Raise bounces and remove the clamps that kill sparkle. "
+                                           "Your own values are saved and restored when off")
+    glossy_bounces: IntProperty(name="Glossy Bounces", default=16, min=0, max=64, update=_render,
+                                description="Reflections inside the stone. Too low = dark grey facets")
+    transmission_bounces: IntProperty(name="Transmission Bounces", default=16, min=0, max=64, update=_render)
+    clamp_indirect: FloatProperty(name="Clamp Indirect", default=0.0, min=0.0, max=1000.0, update=_render,
+                                  description="0 = off. Clamping dims the bright paths that make sparkle")
+    filter_glossy: FloatProperty(name="Filter Glossy", default=0.1, min=0.0, max=10.0, update=_render,
+                                 description="Blurs tiny highlights to cut noise. Lower = crisper sparkle")
+    caustics: BoolProperty(name="Caustics", default=True, update=_render,
+                           description="Light focused through stones onto metal and each other")
+    near_margin: FloatProperty(name="Touch Distance", default=0.0005, min=0.0, soft_max=0.005,
+                               subtype="DISTANCE", precision=4,
+                               description="Metal closer than this to a stone counts as touching it")
+    near_ao: FloatProperty(name="AO on That Metal", default=0.25, min=0.0, max=1.0, subtype="FACTOR",
+                           update=_near_ao,
+                           description="AO multiplier for metal objects touching stones. "
+                                       "Stones let light through, so they should barely darken metal")
+
+
 class AOTUNER_PG_scene(bpy.types.PropertyGroup):
-    enabled: BoolProperty(name="Enabled", default=True, update=_enabled,
+    enabled: BoolProperty(name="Enabled", default=True, update=_toggle,
                           description="Off = every material renders exactly as before and scene AO "
                                       "comes back. On = AO Tuner takes over again")
     master: FloatProperty(name="Master", default=1.0, min=0, max=3, soft_max=2, update=_sync,
@@ -135,10 +245,12 @@ class AOTUNER_PG_scene(bpy.types.PropertyGroup):
     metal: PointerProperty(type=CatMetal)
     gem: PointerProperty(type=CatGem)
     other: PointerProperty(type=CatOther)
+    boost: PointerProperty(type=AOTUNER_PG_boost)
 
 
 def _mat_follow(self, context):
     mat = self.id_data
+    core.set_metal_flag(mat, effective_cat(mat) == "METAL")
     if self.follow and core.is_tuned(mat):
         push(mat, getattr(context.scene.ao_tuner, CAT_ATTR[effective_cat(mat)]))
 
@@ -149,6 +261,11 @@ def _mat_local(self, context):
     core.set_values(self.id_data, local=self.only_local)
 
 
+def _gem_follow(self, context):
+    if self.gem_follow and gem.is_boosted(self.id_data):
+        gem.set_values(self.id_data, **boost_vals(context.scene.ao_tuner.boost))
+
+
 class AOTUNER_PG_material(bpy.types.PropertyGroup):
     category: EnumProperty(name="Category", update=_mat_follow,
                            items=(("AUTO", "Auto", "Detect from the shader (transmission = gem, metallic = metal)",
@@ -157,6 +274,8 @@ class AOTUNER_PG_material(bpy.types.PropertyGroup):
                          description="Use the category's settings. Off = this material keeps its own values")
     only_local: BoolProperty(name="Only Local", default=False, update=_mat_local,
                              description="Only the object itself occludes it, not neighbours (Cycles only)")
+    gem_follow: BoolProperty(name="Follow Gem Look", default=True, update=_gem_follow,
+                             description="Use the Gem Boost look. Off = this stone keeps its own values")
 
 
 def _get_obj(self):
@@ -213,12 +332,10 @@ class AOTUNER_OT_apply(bpy.types.Operator):
                f"{counts['OTHER']} other")
         if skipped:
             msg += f" ({skipped} linked/no-node material(s) skipped)"
-        if s.enabled and core.take_over_scene_ao(context.scene):
-            msg += (". Scene AO (Cycles Fast GI) turned OFF so it can't add one AO to every material."
-                    " It comes back when AO Tuner is turned off or removed")
-            notify(context, "Scene AO turned off",
-                   [SCENE_AO_WHY + ".", "AO Tuner now controls AO per material.",
-                    "It comes back when you turn AO Tuner off or remove it."])
+        lines = apply_state(context)
+        if lines:
+            msg += ". " + " ".join(l.strip() for l in lines)
+            notify(context, "AO Tuner", lines)
         self.report({"INFO"}, msg)
         return {"FINISHED"}
 
@@ -237,8 +354,9 @@ class AOTUNER_OT_remove(bpy.types.Operator):
             if core.remove(m):
                 n += 1
         msg = f"AO removed from {n} material(s)"
-        if release_scene_if_unused(context):
-            msg += ". Scene AO (Cycles Fast GI) is back on"
+        lines = apply_state(context)
+        if lines:
+            msg += ". " + " ".join(l.strip() for l in lines)
         self.report({"INFO"}, msg)
         return {"FINISHED"}
 
@@ -285,6 +403,123 @@ class AOTUNER_OT_scene_ao_off(bpy.types.Operator):
     def execute(self, context):
         core.take_over_scene_ao(context.scene)
         self.report({"INFO"}, "Scene AO off. AO Tuner restores it when turned off or removed")
+        return {"FINISHED"}
+
+
+def _gem_targets(context, scope, name):
+    if scope == "MATERIAL":
+        return _targets(context, scope, name)
+    return [m for m in _targets(context, scope, name) if effective_cat(m) == "GEM"]
+
+
+class AOTUNER_OT_gem_apply(bpy.types.Operator):
+    bl_idname = "aotuner.gem_apply"
+    bl_label = "Boost Gems"
+    bl_description = "Add Gem Boost to gem & glass materials (your shaders stay untouched)"
+    bl_options = {"REGISTER", "UNDO"}
+    scope: EnumProperty(items=SCOPE, default="SELECTED")
+    material: StringProperty()
+
+    def execute(self, context):
+        b = settings(context).boost
+        gem.group()
+        n = 0
+        for m in _gem_targets(context, self.scope, self.material):
+            if gem.is_boosted(m) or not core.editable(m):
+                continue
+            if gem.insert(m):
+                m.ao_tuner.gem_follow = True
+                gem.set_values(m, **boost_vals(b)); n += 1
+        if not n:
+            self.report({"WARNING"}, "No new gem/glass materials found (check their category)")
+            return {"FINISHED"}
+        lines = apply_state(context)
+        msg = f"Gem Boost added to {n} material(s)"
+        if lines:
+            msg += ". " + " ".join(l.strip() for l in lines)
+            notify(context, "Gem Boost", lines)
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AOTUNER_OT_gem_remove(bpy.types.Operator):
+    bl_idname = "aotuner.gem_remove"
+    bl_label = "Remove Gem Boost"
+    bl_description = "Remove Gem Boost and restore the gem materials exactly as they were"
+    bl_options = {"REGISTER", "UNDO"}
+    scope: EnumProperty(items=SCOPE, default="SELECTED")
+    material: StringProperty()
+
+    def execute(self, context):
+        n = sum(1 for m in _targets(context, self.scope, self.material) if gem.remove(m))
+        msg = f"Gem Boost removed from {n} material(s)"
+        lines = apply_state(context)
+        if lines:
+            msg += ". " + " ".join(l.strip() for l in lines)
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class AOTUNER_OT_gem_reset(bpy.types.Operator):
+    bl_idname = "aotuner.gem_reset"
+    bl_label = "Use Gem Look"
+    bl_description = "Make this stone follow the Gem Boost look again"
+    bl_options = {"REGISTER", "UNDO"}
+    material: StringProperty()
+
+    def execute(self, context):
+        m = bpy.data.materials.get(self.material)
+        if m:
+            m.ao_tuner.gem_follow = True
+        return {"FINISHED"}
+
+
+def _is_gem_obj(o):
+    return any(sl.material and effective_cat(sl.material) == "GEM" for sl in getattr(o, "material_slots", ()))
+
+
+def _is_metal_obj(o):
+    return any(sl.material and effective_cat(sl.material) == "METAL" for sl in getattr(o, "material_slots", ()))
+
+
+class AOTUNER_OT_gem_near(bpy.types.Operator):
+    bl_idname = "aotuner.gem_near"
+    bl_label = "Fix Metal Touching Stones"
+    bl_description = ("Find metal (beads, prongs, settings) touching stones, including metal in the same "
+                      "object as the stones, and lower the AO on the metal parts only")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        b = settings(context).boost
+        for o in context.scene.objects:          # start clean so a re-run reflects the new distance
+            if o.get(gem.NEAR_TAG):
+                gem.set_near(o, None)
+        near, npts = gem.metal_near_gems(context, b.near_margin, _is_gem_obj, _is_metal_obj)
+        if not npts:
+            self.report({"WARNING"}, "No stone geometry found (no Gems & Glass materials in the scene)")
+            return {"CANCELLED"}
+        apply_state(context)                     # make sure AO groups know which materials are metal
+        for o in near:
+            gem.set_near(o, b.near_ao)
+        names = ", ".join(o.name for o in near[:6]) + (" ..." if len(near) > 6 else "")
+        self.report({"INFO"}, f"{len(near)} metal object(s) touch stones, AO x{b.near_ao:.2f}: {names}"
+                    if near else "No metal objects touch stones at this distance")
+        return {"FINISHED"}
+
+
+class AOTUNER_OT_gem_near_clear(bpy.types.Operator):
+    bl_idname = "aotuner.gem_near_clear"
+    bl_label = "Clear"
+    bl_description = "Put the AO of metal touching stones back to normal (x1)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        n = 0
+        for o in context.scene.objects:
+            if o.get(gem.NEAR_TAG):
+                gem.set_near(o, None)
+                n += 1
+        self.report({"INFO"}, f"Reset {n} object(s)")
         return {"FINISHED"}
 
 
@@ -445,6 +680,148 @@ class AOTUNER_PT_render(bpy.types.Panel):
             lay.label(text="Only Local has no effect")
 
 
+GEM_LABELS = {"Roughness": "Frost", "Iridescence": "AB Coating"}
+
+
+def draw_gem_material(layout, mat, context, show_name=True):
+    st = mat.ao_tuner
+    box = layout.box()
+    row = box.row(align=True)
+    row.label(text=mat.name if show_name else "Gem Boost", icon="SHADING_SOLID")
+    row.prop(st, "gem_follow", text="", icon="LINKED" if st.gem_follow else "UNLINKED")
+    op = row.operator("aotuner.gem_remove", text="", icon="X")
+    op.scope, op.material = "MATERIAL", mat.name
+    if st.gem_follow:
+        box.label(text="Follows the Gem Look", icon="DECORATE_LINKED")
+        return
+    n = gem.first_node(mat)
+    col = box.column(align=True)
+    for k in ("Fire", "Sparkle", "Iridescence", "IOR", "Abbe", "Roughness", "Blend"):
+        col.prop(n.inputs[k], "default_value", text=GEM_LABELS.get(k, k))
+    box.prop(n.inputs["Tint"], "default_value", text="Tint")
+    box.operator("aotuner.gem_reset", icon="LOOP_BACK").material = mat.name
+
+
+class AOTUNER_PT_gem(bpy.types.Panel):
+    bl_label = "Gem Boost"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AO Tuner"
+
+    def draw_header(self, context):
+        self.layout.prop(settings(context).boost, "enabled", text="")
+
+    def draw(self, context):
+        s = settings(context)
+        lay = self.layout
+        if not s.enabled:
+            lay.label(text="AO Tuner is off, so Gem Boost is off too", icon="INFO")
+        lay.active = s.enabled and s.boost.enabled
+        n = len(scene_boosted(context.scene))
+        lay.label(text=f"{n} gem material(s) boosted", icon="SHADING_SOLID")
+        col = lay.column(align=True)
+        row = col.row(align=True)
+        row.operator("aotuner.gem_apply", text="Boost Selected", icon="ADD").scope = "SELECTED"
+        row.operator("aotuner.gem_apply", text="Boost Scene").scope = "SCENE"
+        row = col.row(align=True)
+        row.operator("aotuner.gem_remove", text="Remove Selected", icon="REMOVE").scope = "SELECTED"
+        row.operator("aotuner.gem_remove", text="Remove All").scope = "SCENE"
+
+
+class AOTUNER_PT_gem_look(bpy.types.Panel):
+    bl_label = "Gem Look"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AO Tuner"
+    bl_parent_id = "AOTUNER_PT_gem"
+
+    def draw(self, context):
+        b = settings(context).boost
+        lay = self.layout
+        lay.prop(b, "preset")
+        col = lay.column(align=True)
+        col.prop(b, "fire", slider=True)
+        col.prop(b, "sparkle", slider=True)
+        col.prop(b, "iridescence")
+        col = lay.column(align=True)
+        col.prop(b, "ior")
+        col.prop(b, "abbe")
+        col.prop(b, "roughness", slider=True)
+        lay.prop(b, "tint")
+        lay.prop(b, "blend", slider=True)
+
+
+class AOTUNER_PT_gem_materials(bpy.types.Panel):
+    bl_label = "Stones"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AO Tuner"
+    bl_parent_id = "AOTUNER_PT_gem"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        mats = scene_boosted(context.scene)
+        if not mats:
+            self.layout.label(text="No boosted stones yet", icon="INFO")
+        for m in sorted(mats, key=lambda m: m.name):
+            draw_gem_material(self.layout, m, context)
+
+
+class AOTUNER_PT_gem_render(bpy.types.Panel):
+    bl_label = "Render Settings"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AO Tuner"
+    bl_parent_id = "AOTUNER_PT_gem"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw_header(self, context):
+        self.layout.prop(settings(context).boost, "render_boost", text="")
+
+    def draw(self, context):
+        b = settings(context).boost
+        lay = self.layout
+        lay.active = b.render_boost
+        col = lay.column(align=True)
+        col.prop(b, "glossy_bounces")
+        col.prop(b, "transmission_bounces")
+        col.prop(b, "clamp_indirect")
+        col.prop(b, "filter_glossy")
+        lay.prop(b, "caustics")
+        saved = context.scene.get(gem.RENDER_SAVE)
+        if saved is not None:
+            box = lay.box()
+            box.label(text="Your own values are saved:", icon="INFO")
+            box.label(text=f"glossy {int(saved['glossy_bounces'])}, transm. {int(saved['transmission_bounces'])}, "
+                           f"clamp {saved['sample_clamp_indirect']:g}, filter {saved['blur_glossy']:g}")
+            box.label(text="They come back when Gem Boost is off.")
+
+
+class AOTUNER_PT_gem_near(bpy.types.Panel):
+    bl_label = "Metal Touching Stones"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "AO Tuner"
+    bl_parent_id = "AOTUNER_PT_gem"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        b = settings(context).boost
+        lay = self.layout
+        col = lay.column(align=True)
+        col.label(text="Stones let light through, so beads and")
+        col.label(text="settings touching them shouldn't go dark.")
+        col.label(text="Only metal parts change, stones keep their AO.")
+        lay.prop(b, "near_margin")
+        lay.prop(b, "near_ao", slider=True)
+        row = lay.row(align=True)
+        row.operator("aotuner.gem_near", icon="VIEWZOOM")
+        row.operator("aotuner.gem_near_clear", text="", icon="X")
+        tagged = [o.name for o in context.scene.objects if o.get(gem.NEAR_TAG)]
+        if tagged:
+            lay.label(text=f"{len(tagged)} object(s) adjusted", icon="CHECKMARK")
+
+
 class AOTUNER_PT_material_props(bpy.types.Panel):
     bl_label = "AO Tuner"
     bl_space_type = "PROPERTIES"
@@ -465,13 +842,20 @@ class AOTUNER_PT_material_props(bpy.types.Panel):
             row.label(text=f"Detected: {CAT_LABEL[effective_cat(m)]}")
             op = row.operator("aotuner.apply", text="Add AO", icon="ADD")
             op.scope, op.material = "MATERIAL", m.name
+        if gem.is_boosted(m):
+            draw_gem_material(self.layout, m, context, show_name=False)
+        elif effective_cat(m) == "GEM":
+            op = self.layout.operator("aotuner.gem_apply", text="Add Gem Boost", icon="SHADING_SOLID")
+            op.scope, op.material = "MATERIAL", m.name
 
 
-classes = (CatMetal, CatGem, CatOther, AOTUNER_PG_scene, AOTUNER_PG_material,
+classes = (CatMetal, CatGem, CatOther, AOTUNER_PG_boost, AOTUNER_PG_scene, AOTUNER_PG_material,
            AOTUNER_OT_apply, AOTUNER_OT_remove, AOTUNER_OT_reset, AOTUNER_OT_copy_object,
-           AOTUNER_OT_scene_ao_off,
+           AOTUNER_OT_scene_ao_off, AOTUNER_OT_gem_apply, AOTUNER_OT_gem_remove, AOTUNER_OT_gem_reset,
+           AOTUNER_OT_gem_near, AOTUNER_OT_gem_near_clear,
            AOTUNER_PT_main, AOTUNER_PT_categories, AOTUNER_PT_materials, AOTUNER_PT_object,
-           AOTUNER_PT_render, AOTUNER_PT_material_props)
+           AOTUNER_PT_render, AOTUNER_PT_gem, AOTUNER_PT_gem_look, AOTUNER_PT_gem_materials,
+           AOTUNER_PT_gem_render, AOTUNER_PT_gem_near, AOTUNER_PT_material_props)
 
 
 def register():

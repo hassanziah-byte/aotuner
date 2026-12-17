@@ -15,7 +15,14 @@ Separate ambient occlusion for every material in Blender. Built for jewelry, whe
 - **Master** strength and on/off, plus **Show AO Mask** to see exactly where AO lands while tuning.
 - **Remove** puts every material back exactly as it was.
 
-**Not in v0.1:** baking AO into textures for GLB/FBX exports (planned to go through AutoBake), and presets.
+**Gem Boost** (own panel, own on/off)
+- **Gem Look:** stone preset (Diamond, Cubic Zirconia, Crystal Glass, Sapphire/Ruby, Quartz, Glass), **Fire** (rainbow dispersion on every bounce; 1 = physical, higher = exaggerated), **Sparkle** (extra facet highlights), **AB Coating** (thin-film rainbow sheen), IOR, Abbe, Frost, Tint, and Blend with your own shader. Per-stone override, like the AO side.
+- **Render Settings:** glossy/transmission bounces, Clamp Indirect, Filter Glossy, Caustics. Your own values are saved and come back when Gem Boost is off.
+- **Metal Touching Stones:** finds beads, prongs and settings touching stones, including metal in the same object as the stones, and lowers AO on the metal parts only.
+
+**Off means off:** turning AO Tuner off mutes every added node (renders pixel-identical to before) and restores scene AO and render settings. Turning Gem Boost off does the same for the gem side.
+
+**Not yet:** baking AO into textures for GLB/FBX exports (planned to go through AutoBake).
 
 ## Use
 N-panel → **AO Tuner** → *Add to Selected* or *Add to Scene*. Then tune **Categories**. Single materials can also be tuned in Properties → Material → AO Tuner.
@@ -27,6 +34,7 @@ Works in Cycles and EEVEE. In EEVEE the AO is screen-space and Only Local has no
 ## Develop
 ```
 BLENDER_EXE=".../blender.exe" ./run_blender.sh tests/verify_aotuner.py   # isolated profile, prints RESULT OK
+BLENDER_EXE=".../blender.exe" ./run_blender.sh tests/verify_gem.py
 BLENDER_EXE=".../blender.exe" ./release.sh                                # dist/aotuner-<ver>.zip + index.json
 ```
 
