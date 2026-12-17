@@ -2,6 +2,18 @@
 
 Separate ambient occlusion for every material in Blender. Built for jewelry, where the AO that looks right on gold and silver makes crystals, diamonds and glass look dirty.
 
+Requires Blender 5.3+.
+
+## Install
+Drag this link into Blender 5.3+ (you get update notifications too):
+[AO Tuner 1.1.0](https://github.com/hassanziah-byte/aotuner/releases/download/v1.1.0/aotuner-1.1.0.zip?repository=https%3A%2F%2Fgithub.com%2Fhassanziah-byte%2Faotuner%2Freleases%2Flatest%2Fdownload%2Findex.json&blender_version_min=5.3.0)
+
+Or download `aotuner-<version>.zip` from
+[Releases](https://github.com/hassanziah-byte/aotuner/releases) and use
+*Edit › Preferences › Get Extensions › Install from Disk*.
+
+New to it? Every panel and slider has a ❔ button with a plain-language explanation.
+
 ## Scope
 
 **Problem:** scene-level AO (Cycles Fast GI, or one shared AO setup) applies the same occlusion to every material. Metals need strong contact AO in links, prongs and settings. Gems and glass need very little, or the stones go grey and murky.
