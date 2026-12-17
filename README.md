@@ -22,6 +22,13 @@ Separate ambient occlusion for every material in Blender. Built for jewelry, whe
 
 **Off means off:** turning AO Tuner off mutes every added node (renders pixel-identical to before) and restores scene AO and render settings. Turning Gem Boost off does the same for the gem side.
 
+**Works on any model / setup** (covered by `tests/verify_robust.py`)
+- **Any scale:** on first use, distances are fitted to the model's typical part size, so a real-scale ring, a model built 100x too big, or a scaled object all get the same look. **Fit to Model** re-measures any time.
+- **Any structure:** finds materials through collection instances, Geometry Nodes (Set Material, instances), arrays and linked duplicates; detects glass/metal inside custom node groups; handles multiple Material Outputs.
+- **Safe:** never overwrites a user's own node group with the same name; skips linked (library) materials and objects; files saved with an older version are upgraded on open, keeping every value.
+- **Portable:** a tuned file renders identically on a machine without the add-on.
+- **Cycles and EEVEE:** AO works in both; Fire, caustics and Only Local are Cycles-only.
+
 **Not yet:** baking AO into textures for GLB/FBX exports (planned to go through AutoBake).
 
 ## Use
@@ -35,6 +42,7 @@ Works in Cycles and EEVEE. In EEVEE the AO is screen-space and Only Local has no
 ```
 BLENDER_EXE=".../blender.exe" ./run_blender.sh tests/verify_aotuner.py   # isolated profile, prints RESULT OK
 BLENDER_EXE=".../blender.exe" ./run_blender.sh tests/verify_gem.py
+BLENDER_EXE=".../blender.exe" ./run_blender.sh tests/verify_robust.py
 BLENDER_EXE=".../blender.exe" ./release.sh                                # dist/aotuner-<ver>.zip + index.json
 ```
 

@@ -15,12 +15,15 @@ NEAR_TAG = "aotuner_near_gem"     # object tag: set by "metal touching stones"
 
 def set_near(o, value):
     """value = AO multiplier for the METAL faces of this object (1 = normal). None clears."""
+    if o.library is not None:                  # linked objects are read-only
+        return False
     if value is None:
         o.pop(core.NEAR_PROP, None); o.pop(NEAR_TAG, None)
     else:
         o[core.NEAR_PROP] = float(value) - 1.0
         o[NEAR_TAG] = 1
     o.update_tag()
+    return True
 
 # (label, IOR, Abbe number). Abbe from common gem references: lower = more fire.
 PRESETS = {
@@ -37,8 +40,10 @@ RENDER_KEYS = ("max_bounces", "glossy_bounces", "transmission_bounces", "sample_
 
 
 # --------------------------------------------------------------------- node group
-def _build(samples=None):
-    g = bpy.data.node_groups.get(GROUP) or bpy.data.node_groups.new(GROUP, "ShaderNodeTree")
+def _build(g):
+    if g is None:
+        g = bpy.data.node_groups.new(GROUP, "ShaderNodeTree")   # auto-renamed if the name is taken
+    g[core.KIND] = "gem"
     g.interface.clear(); g.nodes.clear()
     it = g.interface
 
@@ -104,10 +109,15 @@ def _build(samples=None):
 
 
 def group():
-    g = bpy.data.node_groups.get(GROUP)
+    g = core.find_group("gem", GROUP)
     if g is None or g.get(TAG) != GROUP_VERSION:
-        g = _build()
+        g = core.rebuild_keep(g, _build)
     return g
+
+
+def upgrade_group():
+    if core.find_group("gem", GROUP) is not None:
+        group()
 
 
 # --------------------------------------------------------------------- materials

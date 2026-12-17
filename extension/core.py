@@ -2,6 +2,7 @@
 shader and its Material Output. Everything the add-on adds is tagged so Remove puts
 the material back exactly as it was. Nothing inside the user's shader is touched."""
 import bpy
+from mathutils import Vector
 
 TAG = "aotuner"                      # ID-prop tag on every node we add
 GROUP = "AO Tuner"                   # regular AO (sees all objects)
@@ -16,13 +17,54 @@ DEBUG_PROP = "aotuner_debug"     # on scene: 1 = show AO mask instead of the mat
 NEAR_PROP = "aotuner_near"       # on objects: metal-next-to-stones multiplier - 1 (metal faces only)
 
 INPUTS = ("Strength", "Distance", "Contrast", "Tint")
+KIND = "aotuner_kind"            # on our node groups: "ao" / "ao_local" / "gem". Found by tag, never by
+                                 # name, so a user's own group called "AO Tuner" is never overwritten.
+
+
+def find_group(kind, legacy_name):
+    for g in bpy.data.node_groups:
+        if g.get(KIND) == kind and g.library is None:
+            return g
+    g = bpy.data.node_groups.get(legacy_name)          # groups made before kinds existed
+    if g is not None and g.library is None and KIND not in g and (g.get(TAG) is not None or g.get("aotuner_gem") is not None):
+        g[KIND] = kind
+        return g
+    return None
+
+
+def rebuild_keep(g, build):
+    """Rebuild group g with build(g) while keeping every material's values and wiring
+    (recreating sockets would otherwise drop both)."""
+    keep = []
+    if g is not None:
+        for m in bpy.data.materials:
+            if m.node_tree and m.library is None:
+                for n in m.node_tree.nodes:
+                    if n.bl_idname == "ShaderNodeGroup" and n.node_tree == g:
+                        vals = {i.name: tuple(i.default_value) if i.type == "RGBA" else i.default_value
+                                for i in n.inputs if hasattr(i, "default_value")}
+                        ins = {i.name: i.links[0].from_socket for i in n.inputs if i.is_linked}
+                        outs = [l.to_socket for o in n.outputs for l in o.links]
+                        keep.append((m.node_tree, n, vals, ins, outs))
+    g = build(g)
+    for nt, n, vals, ins, outs in keep:
+        for k, v in vals.items():
+            if k in n.inputs:
+                n.inputs[k].default_value = v
+        for k, src in ins.items():
+            if k in n.inputs and not n.inputs[k].is_linked:
+                nt.links.new(src, n.inputs[k])
+        for dst in outs:
+            if not dst.is_linked:
+                nt.links.new(n.outputs[0], dst)
+    return g
 
 
 # --------------------------------------------------------------------- node group
-def _build(name, local, samples):
-    g = bpy.data.node_groups.get(name)
+def _build(g, name, local, samples):
     if g is None:
-        g = bpy.data.node_groups.new(name, "ShaderNodeTree")
+        g = bpy.data.node_groups.new(name, "ShaderNodeTree")   # auto-renamed if the name is taken
+    g[KIND] = "ao_local" if local else "ao"
     g.interface.clear()
     g.nodes.clear()
     it = g.interface
@@ -99,38 +141,16 @@ def _build(name, local, samples):
 
 
 def group(local, samples=16):
-    name = GROUP_LOCAL if local else GROUP
-    g = bpy.data.node_groups.get(name)
+    kind, name = ("ao_local", GROUP_LOCAL) if local else ("ao", GROUP)
+    g = find_group(kind, name)
     if g is None or g.get(TAG) != GROUP_VERSION:
-        # rebuilding recreates the sockets: keep every material's values across the upgrade
-        keep = []
-        if g is not None:
-            for m in bpy.data.materials:
-                if m.node_tree:
-                    for n in m.node_tree.nodes:
-                        if n.bl_idname == "ShaderNodeGroup" and n.node_tree == g:
-                            vals = {i.name: tuple(i.default_value) if i.name == "Tint" else i.default_value
-                                    for i in n.inputs if hasattr(i, "default_value")}
-                            ins = {i.name: i.links[0].from_socket for i in n.inputs if i.is_linked}
-                            outs = [l.to_socket for o in n.outputs for l in o.links]
-                            keep.append((m.node_tree, n, vals, ins, outs))
-        g = _build(name, local, samples)
-        for nt, n, vals, ins, outs in keep:      # sockets were recreated: restore values and wiring
-            for k, v in vals.items():
-                if k in n.inputs:
-                    n.inputs[k].default_value = v
-            for k, src in ins.items():
-                if k in n.inputs and not n.inputs[k].is_linked:
-                    nt.links.new(src, n.inputs[k])
-            for dst in outs:
-                if not dst.is_linked:
-                    nt.links.new(n.outputs[0], dst)
+        g = rebuild_keep(g, lambda g: _build(g, name, local, samples))
     return g
 
 
 def upgrade_groups():
-    for name, local in ((GROUP, False), (GROUP_LOCAL, True)):
-        if bpy.data.node_groups.get(name) is not None:
+    for kind, name, local in (("ao", GROUP, False), ("ao_local", GROUP_LOCAL, True)):
+        if find_group(kind, name) is not None:
             group(local)
 
 
@@ -141,8 +161,8 @@ def set_metal_flag(mat, is_metal):
 
 
 def set_samples(samples):
-    for name in (GROUP, GROUP_LOCAL):
-        g = bpy.data.node_groups.get(name)
+    for kind, name in (("ao", GROUP), ("ao_local", GROUP_LOCAL)):
+        g = find_group(kind, name)
         if g:
             for n in g.nodes:
                 if n.bl_idname == "ShaderNodeAmbientOcclusion":
@@ -213,8 +233,7 @@ def remove(mat):
 def set_values(mat, strength=None, distance=None, contrast=None, tint=None, local=None):
     for n in tuned_nodes(mat):
         if local is not None:
-            want = GROUP_LOCAL if local else GROUP
-            if n.node_tree is None or n.node_tree.name != want:
+            if n.node_tree is None or node_is_local(n) != bool(local):
                 n.node_tree = group(local)
         for name, v in (("Strength", strength), ("Distance", distance), ("Contrast", contrast)):
             if v is not None:
@@ -224,28 +243,37 @@ def set_values(mat, strength=None, distance=None, contrast=None, tint=None, loca
 
 
 def node_is_local(n):
-    return n.node_tree is not None and n.node_tree.name == GROUP_LOCAL
+    g = n.node_tree
+    return g is not None and (g.get(KIND) == "ao_local" or (KIND not in g and g.name == GROUP_LOCAL))
 
 
 def classify(mat):
-    """METAL / GEM / OTHER from the material's shader nodes. Gems win over metal."""
+    """METAL / GEM / OTHER from the material's shader nodes, looking inside node groups too.
+    Gems win over metal. Our own groups are ignored."""
     if not editable(mat):
         return "OTHER"
-    metal = False
-    for n in mat.node_tree.nodes:
-        t = n.bl_idname
-        if t in ("ShaderNodeBsdfGlass", "ShaderNodeBsdfRefraction"):
-            return "GEM"
-        if t == "ShaderNodeBsdfPrincipled":
-            tr = n.inputs["Transmission Weight"]
-            if tr.is_linked or tr.default_value >= 0.5:
-                return "GEM"
-            me = n.inputs["Metallic"]
-            if me.is_linked or me.default_value >= 0.5:
-                metal = True
-        elif t == "ShaderNodeBsdfMetallic":
-            metal = True
-    return "METAL" if metal else "OTHER"
+    found = set()
+
+    def walk(tree, seen):
+        for n in tree.nodes:
+            t = n.bl_idname
+            if t in ("ShaderNodeBsdfGlass", "ShaderNodeBsdfRefraction"):
+                found.add("GEM")
+            elif t == "ShaderNodeBsdfPrincipled":
+                tr = n.inputs["Transmission Weight"]
+                if tr.is_linked or tr.default_value >= 0.5:
+                    found.add("GEM")
+                me = n.inputs["Metallic"]
+                if me.is_linked or me.default_value >= 0.5:
+                    found.add("METAL")
+            elif t == "ShaderNodeBsdfMetallic":
+                found.add("METAL")
+            elif t == "ShaderNodeGroup" and n.node_tree is not None and KIND not in n.node_tree \
+                    and not n.get(TAG) and n.node_tree.name not in seen:
+                walk(n.node_tree, seen | {n.node_tree.name})
+
+    walk(mat.node_tree, set())
+    return "GEM" if "GEM" in found else ("METAL" if "METAL" in found else "OTHER")
 
 
 def materials_of(objects):
@@ -253,9 +281,71 @@ def materials_of(objects):
     for o in objects:
         for sl in getattr(o, "material_slots", ()):
             m = sl.material
-            if m is not None and m.name not in seen:
-                seen.add(m.name); out.append(m)
+            if m is not None and m.name_full not in seen:
+                seen.add(m.name_full); out.append(m)
     return out
+
+
+def _eval_materials(ob):
+    ms = [sl.material for sl in getattr(ob, "material_slots", ()) if sl.material]
+    data = getattr(ob, "data", None)
+    if data is not None and hasattr(data, "materials"):
+        ms += [m for m in data.materials if m]
+    return [m.original for m in ms]
+
+
+def find_materials(context, selected_only):
+    """Every material that actually renders: material slots, plus materials reached through
+    collection instances, Geometry Nodes (Set Material, instances) and arrays of instances."""
+    scene = context.scene
+    objs = list(context.selected_objects) if selected_only else list(scene.objects)
+    out = materials_of(objs)
+    seen = {m.name_full for m in out}
+    sel = {o.name_full for o in objs}
+    dg = context.evaluated_depsgraph_get()
+    done = set()
+    for inst in dg.object_instances:
+        ob = inst.object
+        owner = (inst.parent if inst.is_instance and inst.parent else ob).original
+        if selected_only and owner.name_full not in sel and ob.original.name_full not in sel:
+            continue
+        key = (ob.name_full, inst.is_instance)
+        if key in done:
+            continue
+        done.add(key)
+        for m in _eval_materials(ob):
+            if m.name_full not in seen:
+                seen.add(m.name_full); out.append(m)
+    return out
+
+
+def model_size(context, mats):
+    """Typical part size (bead, link, stone) of the geometry using `mats`, in scene units:
+    the median of each part's thickness (smallest non-flat bounding-box side)."""
+    names = {m.name_full for m in mats}
+    dg = context.evaluated_depsgraph_get()
+    sizes, flat, done = [], [], set()
+    for inst in dg.object_instances:
+        ob = inst.object
+        if ob.type not in ("MESH", "CURVE", "SURFACE", "FONT", "META") or len(sizes) > 4000:
+            continue
+        if not any(m.name_full in names for m in _eval_materials(ob)):
+            continue
+        mw = inst.matrix_world
+        key = (ob.name_full, tuple(round(v, 6) for v in mw.col[0]))   # same part, same scale -> once
+        if key in done:
+            continue
+        done.add(key)
+        pts = [mw @ Vector(c) for c in ob.bound_box]
+        d = sorted(max(p[i] for p in pts) - min(p[i] for p in pts) for i in range(3))
+        if d[2] <= 0:
+            continue
+        if d[0] > 0.02 * d[2]:
+            sizes.append(d[0])
+        else:
+            flat.append(d[1])          # floors, backdrops, plates: only used if nothing else exists
+    sizes = sorted(x for x in (sizes or flat) if x > 0)
+    return sizes[(len(sizes) - 1) // 2] if sizes else None
 
 
 # --------------------------------------------------------------------- on / off

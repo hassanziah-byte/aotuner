@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "aotuner"
-version = "0.3.1-alpha"
+version = "1.0.0"
 name = "AO Tuner"
 tagline = "Separate ambient occlusion for every material, metals vs gems"
 maintainer = "hassanziah-byte"

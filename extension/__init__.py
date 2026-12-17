@@ -22,8 +22,11 @@ def effective_cat(mat):
 
 
 def scene_tuned(scene, only_selected=False, context=None):
-    objs = context.selected_objects if (only_selected and context) else scene.objects
-    return [m for m in core.materials_of(objs) if core.is_tuned(m)]
+    """Tuned materials. Whole file (not just slots), so materials reached through collection
+    instances or Geometry Nodes are always switched on/off with everything else."""
+    if only_selected and context:
+        return [m for m in core.materials_of(context.selected_objects) if core.is_tuned(m)]
+    return [m for m in bpy.data.materials if m.users and core.is_tuned(m)]
 
 
 def push(mat, cat):
@@ -67,8 +70,45 @@ def notify(context, title, lines, icon="INFO"):
 
 
 def scene_boosted(scene, only_selected=False, context=None):
-    objs = context.selected_objects if (only_selected and context) else scene.objects
-    return [m for m in core.materials_of(objs) if gem.is_boosted(m)]
+    if only_selected and context:
+        return [m for m in core.materials_of(context.selected_objects) if gem.is_boosted(m)]
+    return [m for m in bpy.data.materials if m.users and gem.is_boosted(m)]
+
+
+def length_str(context, v):
+    us = context.scene.unit_settings
+    try:
+        return bpy.utils.units.to_string(us.system if us.system != "NONE" else "METRIC", "LENGTH",
+                                         v * us.scale_length, precision=3)
+    except Exception:
+        return f"{v:.4g}"
+
+
+def fit_to_model(context, mats):
+    """Scale every distance to the model: works the same on real-scale jewelry, a model built in
+    centimetres-as-metres, or an object scaled x100. Returns the part size or None."""
+    ref = core.model_size(context, mats)
+    if not ref:
+        return None
+    s = settings(context)
+    s.metal.distance = ref * 0.16
+    s.gem.distance = ref * 0.05
+    s.other.distance = ref * 0.16
+    s.boost.near_margin = ref * 0.08
+    s.model_size = ref
+    s.calibrated = True
+    return ref
+
+
+def auto_fit(context, mats):
+    """First use in a file: fit distances to the model. Never overrides later tuning."""
+    s = settings(context)
+    if s.calibrated:
+        return None
+    if scene_tuned(context.scene) or scene_boosted(context.scene):
+        s.calibrated = True                   # file already tuned by hand: leave it alone
+        return None
+    return fit_to_model(context, mats)
 
 
 def apply_state(context):
@@ -79,6 +119,7 @@ def apply_state(context):
     b = s.boost
     ao_mats, gem_mats = scene_tuned(sc), scene_boosted(sc)
     core.upgrade_groups()
+    gem.upgrade_group()
     for m in ao_mats:
         core.set_metal_flag(m, effective_cat(m) == "METAL")
     core.set_muted(ao_mats, not s.enabled)
@@ -91,7 +132,7 @@ def apply_state(context):
                       "  It comes back when AO Tuner is turned off or removed."]
     elif core.give_back_scene_ao(sc):
         lines += ["Scene AO (Cycles Fast GI) restored."]
-    if s.enabled and b.enabled and b.render_boost and gem_mats and sc.render.engine == "CYCLES":
+    if s.enabled and b.enabled and b.render_boost and gem_mats:
         if gem.take_render(sc, b):
             lines += ["Gem render settings applied (more bounces, no indirect clamp).",
                       "  Your own values are saved and come back when Gem Boost is off."]
@@ -240,6 +281,9 @@ class AOTUNER_PG_scene(bpy.types.PropertyGroup):
                         description="Render only the AO mask (white = open, black = occluded) to tune it")
     samples: IntProperty(name="AO Samples", default=16, min=1, max=128, update=_samples,
                          description="AO rays per shading sample in Cycles. Higher = less noise, slower")
+    calibrated: BoolProperty(default=False, options={"HIDDEN"})
+    model_size: FloatProperty(name="Part Size", default=0.0, subtype="DISTANCE", precision=4,
+                              description="Typical part size the distances were fitted to")
     selected_only: BoolProperty(name="Selected Only", default=False,
                                 description="List only materials of selected objects")
     metal: PointerProperty(type=CatMetal)
@@ -283,6 +327,8 @@ def _get_obj(self):
 
 
 def _set_obj(self, v):
+    if self.library is not None:                # linked objects are read-only
+        return
     self[core.OBJ_PROP] = float(v) - 1.0
     self.update_tag()
 
@@ -297,8 +343,7 @@ def _targets(context, scope, name):
     if scope == "MATERIAL":
         m = bpy.data.materials.get(name)
         return [m] if m else []
-    objs = context.selected_objects if scope == "SELECTED" else context.scene.objects
-    return core.materials_of(objs)
+    return core.find_materials(context, scope == "SELECTED")
 
 
 class AOTUNER_OT_apply(bpy.types.Operator):
@@ -313,7 +358,9 @@ class AOTUNER_OT_apply(bpy.types.Operator):
         s = settings(context)
         core.group(False, s.samples); core.group(True, s.samples)
         counts, skipped = {"METAL": 0, "GEM": 0, "OTHER": 0}, 0
-        for m in _targets(context, self.scope, self.material):
+        targets = _targets(context, self.scope, self.material)
+        fitted = auto_fit(context, targets)
+        for m in targets:
             if core.is_tuned(m):
                 continue
             if not core.editable(m):
@@ -332,6 +379,8 @@ class AOTUNER_OT_apply(bpy.types.Operator):
                f"{counts['OTHER']} other")
         if skipped:
             msg += f" ({skipped} linked/no-node material(s) skipped)"
+        if fitted:
+            msg += f". Distances fitted to the model (part size {length_str(context, fitted)})"
         lines = apply_state(context)
         if lines:
             msg += ". " + " ".join(l.strip() for l in lines)
@@ -393,6 +442,24 @@ class AOTUNER_OT_copy_object(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class AOTUNER_OT_fit(bpy.types.Operator):
+    bl_idname = "aotuner.fit"
+    bl_label = "Fit to Model"
+    bl_description = ("Measure the model (selected objects, or the whole scene) and scale every AO "
+                      "distance to it. Use after scaling the model or opening a model at another scale")
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        sel = bool(context.selected_objects)
+        ref = fit_to_model(context, core.find_materials(context, sel))
+        if not ref:
+            self.report({"WARNING"}, "No geometry with materials found to measure")
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"Distances fitted to part size {length_str(context, ref)} "
+                              f"({'selection' if sel else 'scene'})")
+        return {"FINISHED"}
+
+
 class AOTUNER_OT_scene_ao_off(bpy.types.Operator):
     bl_idname = "aotuner.scene_ao_off"
     bl_label = "Turn Off Scene AO"
@@ -441,7 +508,9 @@ class AOTUNER_OT_gem_apply(bpy.types.Operator):
         b = settings(context).boost
         gem.group()
         n = 0
-        for m in _gem_targets(context, self.scope, self.material):
+        targets = _gem_targets(context, self.scope, self.material)
+        auto_fit(context, _targets(context, self.scope, self.material))
+        for m in targets:
             if gem.is_boosted(m) or not core.editable(m):
                 continue
             if gem.insert(m):
@@ -516,8 +585,7 @@ class AOTUNER_OT_gem_near(bpy.types.Operator):
             self.report({"WARNING"}, "No stone geometry found (no Gems & Glass materials in the scene)")
             return {"CANCELLED"}
         apply_state(context)                     # make sure AO groups know which materials are metal
-        for o in near:
-            gem.set_near(o, b.near_ao)
+        near = [o for o in near if gem.set_near(o, b.near_ao)]
         names = ", ".join(o.name for o in near[:6]) + (" ..." if len(near) > 6 else "")
         self.report({"INFO"}, f"{len(near)} metal object(s) touch stones, AO x{b.near_ao:.2f}: {names}"
                     if near else "No metal objects touch stones at this distance")
@@ -624,6 +692,10 @@ class AOTUNER_PT_categories(bpy.types.Panel):
     def draw(self, context):
         s = settings(context)
         tuned = scene_tuned(context.scene)
+        row = self.layout.row(align=True)
+        row.operator("aotuner.fit", icon="FULLSCREEN_ENTER")
+        if s.model_size > 0:
+            row.label(text=f"part {length_str(context, s.model_size)}")
         for key, label, _d, icon, _i in CATS:
             cat = getattr(s, CAT_ATTR[key])
             n = sum(1 for m in tuned if effective_cat(m) == key)
@@ -805,6 +877,9 @@ class AOTUNER_PT_gem_render(bpy.types.Panel):
         col.prop(b, "clamp_indirect")
         col.prop(b, "filter_glossy")
         lay.prop(b, "caustics")
+        if context.scene.render.engine != "CYCLES":
+            lay.label(text="These are Cycles settings. In EEVEE,", icon="INFO")
+            lay.label(text="Fire and caustics don't render.")
         saved = context.scene.get(gem.RENDER_SAVE)
         if saved is not None:
             box = lay.box()
@@ -869,16 +944,29 @@ class AOTUNER_PT_material_props(bpy.types.Panel):
 
 classes = (CatMetal, CatGem, CatOther, AOTUNER_PG_boost, AOTUNER_PG_scene, AOTUNER_PG_material,
            AOTUNER_OT_apply, AOTUNER_OT_remove, AOTUNER_OT_reset, AOTUNER_OT_copy_object,
-           AOTUNER_OT_scene_ao_off, AOTUNER_OT_gem_apply, AOTUNER_OT_gem_remove, AOTUNER_OT_gem_reset,
+           AOTUNER_OT_scene_ao_off, AOTUNER_OT_fit, AOTUNER_OT_gem_apply, AOTUNER_OT_gem_remove, AOTUNER_OT_gem_reset,
            AOTUNER_OT_gem_near, AOTUNER_OT_gem_near_clear,
            AOTUNER_PT_main, AOTUNER_PT_categories, AOTUNER_PT_materials, AOTUNER_PT_object,
            AOTUNER_PT_render, AOTUNER_PT_gem, AOTUNER_PT_gem_look, AOTUNER_PT_gem_materials,
            AOTUNER_PT_gem_render, AOTUNER_PT_gem_near, AOTUNER_PT_material_props)
 
 
+@bpy.app.handlers.persistent
+def _on_load(_dummy):
+    """Files saved with an older AO Tuner get their node groups upgraded on open,
+    keeping every material's values and wiring."""
+    try:
+        core.upgrade_groups()
+        gem.upgrade_group()
+    except Exception as e:                     # never block opening a file
+        print("AO Tuner: upgrade on load skipped:", e)
+
+
 def register():
     for c in classes:
         bpy.utils.register_class(c)
+    if _on_load not in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.append(_on_load)
     bpy.types.Scene.ao_tuner = PointerProperty(type=AOTUNER_PG_scene)
     bpy.types.Material.ao_tuner = PointerProperty(type=AOTUNER_PG_material)
     bpy.types.Object.ao_tuner_mult = FloatProperty(
@@ -887,6 +975,8 @@ def register():
 
 
 def unregister():
+    if _on_load in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_load)
     del bpy.types.Object.ao_tuner_mult
     del bpy.types.Material.ao_tuner
     del bpy.types.Scene.ao_tuner
