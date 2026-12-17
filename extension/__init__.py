@@ -354,6 +354,17 @@ class AOTUNER_OT_apply(bpy.types.Operator):
     scope: EnumProperty(items=SCOPE, default="SELECTED")
     material: StringProperty()
 
+    def why_nothing(self, context, targets):
+        if self.scope == "SELECTED" and not context.selected_objects:
+            return ("No objects selected. Select objects in the viewport, or use "
+                    "'Active Material' to add AO to just one material")
+        if not targets:
+            return "No materials found"
+        done = [m.name for m in targets if core.is_tuned(m)]
+        if done and len(done) == len(targets):
+            return f"Already has AO: {', '.join(done[:4])}{' ...' if len(done) > 4 else ''}"
+        return "These materials can't be edited (linked from a library)"
+
     def execute(self, context):
         s = settings(context)
         core.group(False, s.samples); core.group(True, s.samples)
@@ -373,7 +384,7 @@ class AOTUNER_OT_apply(bpy.types.Operator):
         core.sync_scene(context.scene, s.enabled, s.master, s.debug)
         n = sum(counts.values())
         if not n:
-            self.report({"WARNING"}, "Nothing new to add AO to")
+            self.report({"WARNING"}, self.why_nothing(context, targets))
             return {"FINISHED"}
         msg = (f"AO added to {n} material(s): {counts['METAL']} metal, {counts['GEM']} gem/glass, "
                f"{counts['OTHER']} other")
@@ -491,7 +502,8 @@ class AOTUNER_OT_gem_apply(bpy.types.Operator):
         """Say exactly why nothing was boosted and what to do about it."""
         where = {"SELECTED": "the selected objects", "SCENE": "this scene"}.get(self.scope, self.material)
         if self.scope == "SELECTED" and not context.selected_objects:
-            return "Nothing selected. Select the stones (or use Boost Scene)"
+            return ("No objects selected. Select the stones in the viewport, use Boost Scene, "
+                    "or 'Active Material' to boost just one material")
         mats = _targets(context, self.scope, self.material)
         if not mats:
             return f"No materials on {where}"
@@ -664,7 +676,38 @@ class AOTUNER_PT_main(bpy.types.Panel):
         row = col.row(align=True)
         row.operator("aotuner.remove", text="Remove Selected", icon="REMOVE").scope = "SELECTED"
         row.operator("aotuner.remove", text="Remove All").scope = "SCENE"
+        draw_active_material(lay, context)
         draw_scene_ao(lay.column(), context)
+
+
+def draw_active_material(lay, context):
+    """The material picked in the object's slot list: add / remove for just that one."""
+    o = context.active_object
+    m = o.active_material if o else None
+    box = lay.box()
+    row = box.row()
+    row.label(text="Active Material", icon="MATERIAL")
+    if m is None:
+        box.label(text="Pick a material in the object's slot list")
+        return
+    box.label(text=f"{m.name}  ({CAT_LABEL[effective_cat(m)]})")
+    if not core.editable(m):
+        box.label(text="Linked from a library: read-only", icon="LIBRARY_DATA_DIRECT")
+        return
+    row = box.row(align=True)
+    if core.is_tuned(m):
+        op = row.operator("aotuner.remove", text="Remove AO", icon="REMOVE")
+    else:
+        op = row.operator("aotuner.apply", text="Add AO", icon="ADD")
+    op.scope, op.material = "MATERIAL", m.name
+    if effective_cat(m) == "GEM" or gem.is_boosted(m):
+        if gem.is_boosted(m):
+            op = row.operator("aotuner.gem_remove", text="Remove Boost", icon="REMOVE")
+        else:
+            op = row.operator("aotuner.gem_apply", text="Gem Boost", icon="SHADING_SOLID")
+        op.scope, op.material = "MATERIAL", m.name
+    if core.is_tuned(m):
+        draw_material(box, m, context, show_name=False)
 
 
 def draw_scene_ao(col, context):
@@ -919,7 +962,6 @@ class AOTUNER_PT_material_props(bpy.types.Panel):
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
     bl_context = "material"
-    bl_options = {"DEFAULT_CLOSED"}
 
     @classmethod
     def poll(cls, context):

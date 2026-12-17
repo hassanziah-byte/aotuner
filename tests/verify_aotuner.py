@@ -57,6 +57,15 @@ def diff(a, b): return sum(abs(x - y) for x, y in zip(a, b)) / len(a)
 sc.cycles.use_fast_gi = True          # scene AO on before AO Tuner arrives
 orig = render("orig")
 
+for o in bpy.context.view_layer.objects: o.select_set(False)
+op_ = at.AOTUNER_OT_apply
+class F_: scope, material = "SELECTED", ""
+check("No objects selected" in op_.why_nothing(F_(), bpy.context, []), "no-selection warning explains itself")
+bpy.ops.aotuner.apply(scope="MATERIAL", material="Floor")
+check(core.is_tuned(floor) and not core.is_tuned(gold), "single material via Active Material path")
+
+bpy.ops.aotuner.remove(scope="MATERIAL", material="Floor")
+check(not core.is_tuned(floor), "single material removed")
 for o in bpy.context.view_layer.objects: o.select_set(o in (ring, stone))
 bpy.ops.aotuner.apply(scope="SELECTED")
 check(not sc.cycles.use_fast_gi and core.saved_scene_ao(sc) is True, "Add turns scene AO off and remembers it")

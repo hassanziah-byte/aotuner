@@ -72,7 +72,7 @@ for o in sc.objects: o.select_set(o == far)
 msg = op.why_nothing(f, bpy.context)
 check("Gold = Metals" in msg and "category" in msg, f"no-gem warning names the materials ({msg})")
 for o in sc.objects: o.select_set(False)
-check("Nothing selected" in op.why_nothing(f, bpy.context), "nothing-selected warning")
+check("No objects selected" in op.why_nothing(f, bpy.context), "nothing-selected warning")
 
 # AO first, then Gem Boost -> Gem Boost must sit before AO
 for o in sc.objects: o.select_set(o.type == "MESH")
