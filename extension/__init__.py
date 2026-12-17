@@ -57,16 +57,33 @@ SCENE_AO_WHY = ("Cycles Fast GI adds the same AO to every material, which would 
 
 
 def notify(context, title, lines, icon="INFO"):
-    """Popup that stays readable (reports from property updates are invisible)."""
-    def draw(menu, _context):
-        for ln in lines:
-            menu.layout.label(text=ln)
-    if not bpy.app.background and getattr(context, "window", None) is not None:
-        try:
-            context.window_manager.popup_menu(draw, title=title, icon=icon)
-        except Exception:
-            pass
-    print(f"AO Tuner: {title}: " + " ".join(lines))
+    """Non-blocking: message in the status bar for a few seconds, no click needed.
+    The panel keeps a lasting explanation (e.g. the Scene AO box)."""
+    text = f"{title}: " + "  ".join(lines)
+    print("AO Tuner:", text)
+    if bpy.app.background:
+        return
+    ws = getattr(context, "workspace", None)
+    if ws is None:
+        return
+    try:
+        ws.status_text_set(text)
+    except Exception:
+        return
+    _notify_token[0] += 1
+    token = _notify_token[0]
+
+    def clear():
+        if _notify_token[0] == token:          # a newer message keeps its own timer
+            try:
+                ws.status_text_set(None)
+            except Exception:
+                pass
+        return None
+    bpy.app.timers.register(clear, first_interval=6.0)
+
+
+_notify_token = [0]
 
 
 def scene_boosted(scene, only_selected=False, context=None):

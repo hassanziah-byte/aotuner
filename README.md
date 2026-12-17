@@ -6,7 +6,7 @@ Requires Blender 5.3+.
 
 ## Install
 Drag this link into Blender 5.3+ (you get update notifications too):
-[AO Tuner 1.1.0](https://github.com/hassanziah-byte/aotuner/releases/download/v1.1.0/aotuner-1.1.0.zip?repository=https%3A%2F%2Fgithub.com%2Fhassanziah-byte%2Faotuner%2Freleases%2Flatest%2Fdownload%2Findex.json&blender_version_min=5.3.0)
+[AO Tuner 1.1.1](https://github.com/hassanziah-byte/aotuner/releases/download/v1.1.1/aotuner-1.1.1.zip?repository=https%3A%2F%2Fgithub.com%2Fhassanziah-byte%2Faotuner%2Freleases%2Flatest%2Fdownload%2Findex.json&blender_version_min=5.3.0)
 
 Or download `aotuner-<version>.zip` from
 [Releases](https://github.com/hassanziah-byte/aotuner/releases) and use
