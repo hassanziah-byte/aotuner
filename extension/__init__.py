@@ -149,6 +149,53 @@ def _toggle(self, context):
         notify(context, title, lines)
 
 
+_overlay = None
+
+
+def _draw_overlay():
+    """Big banner in every 3D view while the AO mask replaces the materials."""
+    ctx = bpy.context
+    sc = getattr(ctx, "scene", None)
+    if sc is None or not sc.ao_tuner.debug or not sc.ao_tuner.enabled:
+        return
+    import blf
+    region = ctx.region
+    font = 0
+    size = int(16 * ctx.preferences.system.ui_scale)
+    blf.size(font, size)
+    text = "AO MASK VIEW ON  -  materials hidden  (AO Tuner panel)"
+    w, _h = blf.dimensions(font, text)
+    top, right = region.height, region.width
+    for r in ctx.area.regions:                 # stay clear of overlapping header and sidebar
+        if r.type in ("HEADER", "TOOL_HEADER") and r.alignment == "TOP":
+            top -= r.height
+        elif r.type == "UI" and r.width > 1 and r.x > region.x:
+            right = min(right, r.x - region.x)
+    if w > right - 40:                         # narrow view: short version
+        text = "AO MASK VIEW ON"
+        w, _h = blf.dimensions(font, text)
+    # bottom centre: top-left carries the view name / stats text in narrow viewports
+    blf.position(font, max(10, (right - w) / 2), size * 2.0, 0)
+    blf.color(font, 1.0, 0.35, 0.2, 1.0)
+    blf.enable(font, blf.SHADOW)
+    blf.shadow(font, 3, 0, 0, 0, 1)
+    blf.draw(font, text)
+    blf.disable(font, blf.SHADOW)
+
+
+def _redraw_3d(context):
+    wm = getattr(context, "window_manager", None)
+    for win in (wm.windows if wm else ()):
+        for a in win.screen.areas:
+            if a.type == "VIEW_3D":
+                a.tag_redraw()
+
+
+def _debug(self, context):
+    _sync(self, context)
+    _redraw_3d(context)
+
+
 def _samples(self, context):
     core.set_samples(context.scene.ao_tuner.samples)
 
@@ -277,7 +324,7 @@ class AOTUNER_PG_scene(bpy.types.PropertyGroup):
                                       "comes back. On = AO Tuner takes over again")
     master: FloatProperty(name="Master", default=1.0, min=0, max=3, soft_max=2, update=_sync,
                           description="Multiplies every material's AO strength")
-    debug: BoolProperty(name="Show AO Mask", default=False, update=_sync,
+    debug: BoolProperty(name="Show AO Mask", default=False, update=_debug,
                         description="Render only the AO mask (white = open, black = occluded) to tune it")
     samples: IntProperty(name="AO Samples", default=16, min=1, max=128, update=_samples,
                          description="AO rays per shading sample in Cycles. Higher = less noise, slower")
@@ -668,7 +715,15 @@ class AOTUNER_PT_main(bpy.types.Panel):
         lay = self.layout
         lay.active = s.enabled
         lay.prop(s, "master", slider=True)
-        lay.prop(s, "debug", icon="HIDE_OFF", toggle=True)
+        if s.debug:
+            box = lay.box()
+            box.alert = True
+            box.label(text="AO MASK VIEW IS ON", icon="ERROR")
+            box.label(text="AO materials show grey (white = open,")
+            box.label(text="dark = occluded). Renders look like this too.")
+            box.prop(s, "debug", text="Turn Off AO Mask", icon="HIDE_ON", toggle=True)
+        else:
+            lay.prop(s, "debug", icon="HIDE_OFF", toggle=True)
         col = lay.column(align=True)
         row = col.row(align=True)
         row.operator("aotuner.apply", text="Add to Selected", icon="ADD").scope = "SELECTED"
@@ -1000,6 +1055,10 @@ def _on_load(_dummy):
     try:
         core.upgrade_groups()
         gem.upgrade_group()
+        for sc in bpy.data.scenes:             # the AO mask is a tuning aid: never open a file in it
+            if getattr(sc, "ao_tuner", None) and sc.ao_tuner.debug:
+                sc.ao_tuner["debug"] = False
+                core.sync_scene(sc, sc.ao_tuner.enabled, sc.ao_tuner.master, False)
     except Exception as e:                     # never block opening a file
         print("AO Tuner: upgrade on load skipped:", e)
 
@@ -1009,6 +1068,9 @@ def register():
         bpy.utils.register_class(c)
     if _on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load)
+    global _overlay
+    if not bpy.app.background:
+        _overlay = bpy.types.SpaceView3D.draw_handler_add(_draw_overlay, (), "WINDOW", "POST_PIXEL")
     bpy.types.Scene.ao_tuner = PointerProperty(type=AOTUNER_PG_scene)
     bpy.types.Material.ao_tuner = PointerProperty(type=AOTUNER_PG_material)
     bpy.types.Object.ao_tuner_mult = FloatProperty(
@@ -1019,6 +1081,10 @@ def register():
 def unregister():
     if _on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load)
+    global _overlay
+    if _overlay is not None:
+        bpy.types.SpaceView3D.draw_handler_remove(_overlay, "WINDOW")
+        _overlay = None
     del bpy.types.Object.ao_tuner_mult
     del bpy.types.Material.ao_tuner
     del bpy.types.Scene.ao_tuner

@@ -160,8 +160,11 @@ gold_node.inputs["Strength"].default_value = 0.42
 for g in bpy.data.node_groups:
     if g.get(core.KIND) in ("ao", "ao_local"):
         g[core.TAG] = 1
+bpy.context.scene.ao_tuner.debug = True
 bpy.ops.wm.save_as_mainfile(filepath=path)
 bpy.ops.wm.open_mainfile(filepath=path)
+check(not bpy.context.scene.ao_tuner.debug and bpy.context.scene.get(core.DEBUG_PROP) == 0.0,
+      "AO mask view is switched off when a file opens")
 m = bpy.data.materials["InstancedGold"]; n = core.first_node(m)
 check(n.node_tree.get(core.TAG) == core.GROUP_VERSION, "old groups upgraded on file open")
 check(abs(n.inputs["Strength"].default_value - 0.42) < 1e-6 and n.inputs[0].is_linked and n.outputs[0].is_linked,
